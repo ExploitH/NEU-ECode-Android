@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -129,6 +130,9 @@ fun EnrollmentScreen(
     }
 
     LaunchedEffect(Unit) { viewModel.onScreenStarted() }
+    // 没有登录会话时先看实验性功能说明；本次进入页面内看过一次就不再拦。
+    var introChecked by rememberSaveable { mutableStateOf(false) }
+    var introPassed by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val quietOutcome = state.outcome?.takeIf { it.isQuiet }
     LaunchedEffect(quietOutcome) {
@@ -169,6 +173,17 @@ fun EnrollmentScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                if (state.session == null && !introPassed) {
+                    EnrollmentIntro(
+                        acknowledged = introChecked,
+                        onAcknowledgedChange = { introChecked = it },
+                        onLogin = {
+                            introPassed = true
+                            openPortal()
+                        },
+                    )
+                    return@Column
+                }
                 SessionHeader(state = state, onOpenPortal = openPortal, onSelectBatch = { batch -> openPortalForBatch(batch.code) })
                 if (state.message.isNotBlank()) {
                     InfoBanner(
