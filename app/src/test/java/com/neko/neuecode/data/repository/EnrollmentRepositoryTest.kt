@@ -131,11 +131,8 @@ class EnrollmentRepositoryTest {
                             json("""{"code":200,"data":{"total":0,"rows":[]}}""")
                         }
                     }
-                    path == "/xsxk/elective/clazz/add" -> {
-                        selected = true
-                        json("""{"code":200,"msg":"已进入选课队列"}""")
-                    }
                     path == "/xsxk/elective/neu/clazz/weightAdd" -> {
+                        selected = true
                         weight = 17
                         json("""{"code":200,"msg":"操作成功"}""")
                     }
@@ -262,28 +259,24 @@ class EnrollmentRepositoryTest {
             val outcome = fx.repository.changeWeight("C1", 15)
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
             val delIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/del")
-            val addIndex = fx.paths.indexOf("/xsxk/elective/clazz/add")
             val addWeightIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
-            assertTrue("del → add → weightAdd order", delIndex in 1 until addIndex && addIndex < addWeightIndex)
+            assertTrue("del → weightAdd order", delIndex in 1 until addWeightIndex)
+            // 权重轮次不能用 clazz/add（官网回 500/null，界面显示成“官网繁忙”）
+            assertFalse(fx.paths.contains("/xsxk/elective/clazz/add"))
 
-            val delBody = fx.bodies[delIndex]
-            assertTrue(delBody.contains("clazzType=XGKC"))
-            assertTrue(delBody.contains("clazzId=C1"))
-            assertTrue(delBody.contains("secretVal=S1"))
-            assertTrue(delBody.contains("source=xgxkyx"))
+            // del 只带 clazzType/clazzId/secretVal（真机验证不带 source 也能撤回）
+            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies[delIndex])
 
-            // 退选后先用 clazz/list 的新 secretVal 把课选回去（只带三个表单字段）
-            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies[addIndex])
-            // add 之后再轮询已选确认出现，才轮到 weightAdd
-            val pollBetweenAdd = (addIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/volunteer/xgxk/select" }
-            assertTrue("selected poll must happen between add and weightAdd", pollBetweenAdd)
+            // 撤回之后必须 refresh + 翻课程列表重新取 secretVal
+            val listBetween = (delIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/elective/clazz/list" }
+            assertTrue("list refresh must happen between del and weightAdd", listBetween)
 
             val body = fx.bodies[addWeightIndex]
             assertTrue(body.contains("clazzType=XGKC"))
             assertTrue(body.contains("secretVal=S1"))
-            assertTrue(body.contains("testClazzId="))
             assertTrue(body.contains("weight=15"))
             assertFalse(body.contains("batchId"))
+            assertFalse(body.contains("testClazzId"))
             assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > addWeightIndex)
         }
     }
@@ -332,18 +325,17 @@ class EnrollmentRepositoryTest {
             )
             val outcome = fx.repository.addWithWeight(course, 17)
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
-            val addIndex = fx.paths.indexOf("/xsxk/elective/clazz/add")
             val addWeightIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
-            assertTrue(addIndex in 1 until addWeightIndex)
-            // 选课请求先 refresh + 用请求码 ZNK 查列表拿 fresh secretVal，且只带三个表单字段
-            assertEquals("clazzType=ZNK&clazzId=C1&secretVal=S-FRESH", fx.bodies[addIndex])
-            // add 之后先轮询已选确认出现，再 weightAdd
-            val selectedBetween = (addIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/volunteer/xgxk/select" }
-            assertTrue(selectedBetween)
-            val weightBody = fx.bodies[addWeightIndex]
-            assertTrue(weightBody.contains("secretVal=S-FRESH"))
-            assertTrue(weightBody.contains("weight=17"))
-            assertTrue(weightBody.contains("testClazzId="))
+            assertTrue(addWeightIndex > 0)
+            // 权重轮次直接 weightAdd，不发 clazz/add
+            assertFalse(fx.paths.contains("/xsxk/elective/clazz/add"))
+            // weightAdd 前先用请求码 ZNK 查列表拿 fresh secretVal
+            val listBefore = (0 until addWeightIndex).any { fx.paths[it] == "/xsxk/elective/clazz/list" }
+            assertTrue("list refresh must happen before weightAdd", listBefore)
+            assertEquals(
+                "clazzType=ZNK&clazzId=C1&secretVal=S-FRESH&weight=17",
+                fx.bodies[addWeightIndex],
+            )
         }
     }
 
@@ -373,9 +365,7 @@ class EnrollmentRepositoryTest {
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
             val delIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/del")
             assertTrue(delIndex > 0)
-            val body = fx.bodies[delIndex]
-            assertTrue(body.contains("clazzId=C1"))
-            assertTrue(body.contains("source=xgxkyx"))
+            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies[delIndex])
             assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > delIndex)
         }
     }

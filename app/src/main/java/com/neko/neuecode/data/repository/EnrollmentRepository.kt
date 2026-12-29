@@ -134,11 +134,6 @@ class EnrollmentRepository @Inject constructor(
     private fun selectedKey(course: EnrollmentSelectedCourse): String =
         course.batchId + '\u0000' + course.clazzType + '\u0000' + course.clazzId
 
-    /** del 的 source 参数跟脚本一样按「已选来源」给：XGXKYX(校公选课) → xgxkyx，其余 → fakcyx。 */
-    private fun delSource(course: EnrollmentSelectedCourse): String =
-        if (course.source == EnrollmentSelectedSource.GENERAL) "xgxkyx" else "fakcyx"
-
-
     // ---------------------------------------------------------------- 写接口
 
     /** 先到先得选课（clazz/add）。200 只代表入队。 */
@@ -169,11 +164,11 @@ class EnrollmentRepository @Inject constructor(
                 return EnrollmentOutcome.Failed("当前轮次或官网状态不允许调权")
             }
             val originalWeight = course.weight ?: 0
+            // 真机验证：del 只带 clazzType/clazzId/secretVal（不带 source）就能撤回成功。
             val delFields = linkedMapOf(
                 "clazzType" to course.clazzType,
                 "clazzId" to course.clazzId,
                 "secretVal" to course.secretVal,
-                "source" to delSource(course),
             )
             val delOutcome = retryTransient {
                 postAction(session, EnrollmentEndpoint.DEL, EnrollmentAction.WITHDRAW, delFields)
@@ -235,12 +230,10 @@ class EnrollmentRepository @Inject constructor(
             if (!fresh.weightEditable(session.meta)) {
                 return EnrollmentOutcome.Failed("当前轮次或官网状态不允许撤回")
             }
-            val source = delSource(fresh)
             val fields = linkedMapOf(
                 "clazzType" to fresh.clazzType,
                 "clazzId" to fresh.clazzId,
                 "secretVal" to fresh.secretVal,
-                "source" to source,
             )
             val outcome = retryTransient {
                 postAction(session, EnrollmentEndpoint.DEL, EnrollmentAction.WITHDRAW, fields)
@@ -261,28 +254,6 @@ class EnrollmentRepository @Inject constructor(
     }
 
     // ---------------------------------------------------------------- 内部
-
-    /** 轮询三个已选接口，直到新选上的课程出现在已选里；返回它的记录（含 source，用来决定后续确认接口）。 */
-    private suspend fun awaitSelectedAppears(
-        session: EnrollmentSession,
-        clazzId: String,
-    ): EnrollmentSelectedCourse? {
-        val attempts = timing.confirmAttempts.coerceAtLeast(1)
-        repeat(attempts) { index ->
-            if (index > 0) delay(timing.pollIntervalMs)
-            try {
-                val found = loadSelected().firstOrNull { it.clazzId == clazzId }
-                if (found != null) return found
-            } catch (error: EnrollmentSessionExpiredException) {
-                throw error
-            } catch (error: EnrollmentNotOpenException) {
-                throw error
-            } catch (_: IOException) {
-                // 单次读取失败（局部 5xx/网络抖动）继续等下一轮
-            }
-        }
-        return null
-    }
 
     /** 轮询某个已选查询接口，直到课程状态满足 predicate（返回 false 表示超时）。 */
     private suspend fun awaitSelectedState(
@@ -328,8 +299,10 @@ class EnrollmentRepository @Inject constructor(
     }
 
     /**
-     * 把课程「选上 + 投权重」一条龙：不在已选里就先 refresh + clazz/list 拿新 secretVal → clazz/add →
-     * 等已选确认出现；然后重新取最新 secretVal → weightAdd → 轮询已选确认 TRQZ == target。
+     * 给课程投放（或改投）权重：直接 weightAdd，不需要先 clazz/add——
+     * 真机验证：权重轮次的 clazz/add 返回 {"code":500,"msg":"null"}（界面显示成“官网繁忙 null”），
+     * 而 weightAdd 自己就能把没选的课选上并带权重（已选接口随即出现 TRQZ=目标）。
+     * 301（需人工确认）时带 isConfirm=1 重发一次，与已验证的 CDP 工具一致。
      */
     private suspend fun selectAndGrantWeight(
         session: EnrollmentSession,
@@ -338,56 +311,67 @@ class EnrollmentRepository @Inject constructor(
         target: Int,
         fallbackSecretVal: String = "",
     ): EnrollmentOutcome {
-        var selected = loadSelected().firstOrNull { it.clazzId == clazzId }
-        if (selected == null) {
-            val fresh = resolveFreshCourse(session, clazzType, clazzId)
-            val secretForAdd = fresh?.secretVal?.takeIf { it.isNotBlank() } ?: fallbackSecretVal.trim()
-            if (secretForAdd.isBlank()) {
-                return EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，也没有可用的会话参数，未提交选课")
-            }
-            val addFields = linkedMapOf(
-                "clazzType" to (fresh?.clazzType?.takeIf { it.isNotBlank() } ?: clazzType),
-                "clazzId" to clazzId,
-                "secretVal" to secretForAdd,
-            )
-            val addOutcome = retryTransient {
-                postAction(session, EnrollmentEndpoint.ADD, EnrollmentAction.SELECT, addFields)
-            }
-            if (addOutcome !is EnrollmentOutcome.Success && addOutcome !is EnrollmentOutcome.Enqueued) {
-                return addOutcome
-            }
-            // clazz/add 200 只是入队，要等已选接口真的出现这门课才能投权重。
-            selected = awaitSelectedAppears(session, clazzId)
-                ?: return EnrollmentOutcome.Failed("选课请求已提交，但已选列表里还没出现这门课，请到官网核对后再投权重")
-        }
-        val fresh2 = resolveFreshCourse(session, selected.clazzType.ifBlank { clazzType }, clazzId)
-        val clazzTypeForWeight = fresh2?.clazzType?.takeIf { it.isNotBlank() }
-            ?: selected.clazzType.ifBlank { clazzType }
-        val secretForWeight = fresh2?.secretVal?.takeIf { it.isNotBlank() } ?: selected.secretVal
-        if (secretForWeight.isBlank() || clazzTypeForWeight.isBlank()) {
-            return EnrollmentOutcome.Failed("课程已在已选里，但拿不到它当前的会话参数，权重未投")
+        val fresh = resolveFreshCourse(session, clazzType, clazzId)
+        val secret = fresh?.secretVal?.takeIf { it.isNotBlank() } ?: fallbackSecretVal.trim()
+        if (secret.isBlank()) {
+            return EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，也没有可用的会话参数，未提交权重")
         }
         val fields = linkedMapOf(
-            "clazzType" to clazzTypeForWeight,
+            "clazzType" to (fresh?.clazzType?.takeIf { it.isNotBlank() } ?: clazzType),
             "clazzId" to clazzId,
-            "secretVal" to secretForWeight,
-            "testClazzId" to (fresh2?.testClazzId ?: selected.testClazzId),
+            "secretVal" to secret,
             "weight" to target.toString(),
         )
-        val outcome = retryTransient {
-            postAction(session, EnrollmentEndpoint.WEIGHT_ADD, EnrollmentAction.WEIGHT_ADD, fields)
-        }
+        val testClazzId = fresh?.testClazzId.orEmpty().trim()
+        if (testClazzId.isNotBlank()) fields["testClazzId"] = testClazzId
+        val outcome = postWeightAdd(session, fields)
         if (outcome !is EnrollmentOutcome.Success) {
             return EnrollmentOutcome.Failed("投放权重未成功：${outcome.message}")
         }
-        val confirmed = awaitSelectedState(session, selected.source, clazzId) {
-            it != null && it.weight == target
-        }
+        val confirmed = awaitSelectedWeight(session, clazzId, target)
         return if (confirmed) {
             EnrollmentOutcome.Success("权重已确认 $target 点")
         } else {
             EnrollmentOutcome.Failed("权重请求已接受，但没确认到 $target 点权重，请到官网核对")
         }
+    }
+
+    /** weightAdd 返回 301 时带 isConfirm=1 重发一次（已验证的 CDP 工具就是这么做的）。 */
+    private suspend fun postWeightAdd(
+        session: EnrollmentSession,
+        fields: Map<String, String>,
+    ): EnrollmentOutcome {
+        val first = retryTransient {
+            postAction(session, EnrollmentEndpoint.WEIGHT_ADD, EnrollmentAction.WEIGHT_ADD, fields)
+        }
+        if (first !is EnrollmentOutcome.NeedsConfirm) return first
+        val confirmFields = LinkedHashMap(fields).apply { put("isConfirm", "1") }
+        return retryTransient {
+            postAction(session, EnrollmentEndpoint.WEIGHT_ADD, EnrollmentAction.WEIGHT_ADD, confirmFields)
+        }
+    }
+
+    /** 轮询三个已选接口，直到这门课在已选里且 TRQZ == target。 */
+    private suspend fun awaitSelectedWeight(
+        session: EnrollmentSession,
+        clazzId: String,
+        target: Int,
+    ): Boolean {
+        val attempts = timing.confirmAttempts.coerceAtLeast(1)
+        repeat(attempts) { index ->
+            if (index > 0) delay(timing.pollIntervalMs)
+            try {
+                val found = loadSelected().firstOrNull { it.clazzId == clazzId }
+                if (found != null && found.weight == target) return true
+            } catch (error: EnrollmentSessionExpiredException) {
+                throw error
+            } catch (error: EnrollmentNotOpenException) {
+                throw error
+            } catch (_: IOException) {
+                // 局部读失败继续等下一轮
+            }
+        }
+        return false
     }
 
     private suspend fun retryTransient(block: suspend () -> EnrollmentOutcome): EnrollmentOutcome {

@@ -408,7 +408,7 @@ private fun CoursesTab(
             name = course.name,
             clazzId = course.clazzId,
             currentWeight = null,
-            hint = "会先选上这门课，再从刷新后的课程列表拿最新参数投放权重，并回读已选确认。",
+            hint = "会先刷新缓存取最新课程参数，直接投放权重（weightAdd 会把课选上），再回读已选确认。",
             budget = state.budget,
             busy = state.writing,
             onConfirm = { target ->
@@ -666,7 +666,7 @@ private fun SelectedTab(
             name = course.name,
             clazzId = course.clazzId,
             currentWeight = course.weight,
-            hint = "提交后会先撤回旧权重（官网会退选这门课），再用刷新后的课程参数重新选上并投新权重、回读确认；中途失败会按原权重回滚。",
+            hint = "提交后会先撤回旧权重（官网会退选这门课），再用最新课程参数直接投新权重并回读确认；中途失败会按原权重回滚。",
             budget = budget,
             busy = state.writing,
             onConfirm = { target ->
@@ -684,7 +684,7 @@ private fun SelectedTab(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(course.name, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "会在官网撤回这门课（当前已投 ${course.weight ?: 0} 点）；之后还想选需要重新选课并投权重。",
+                        "会在官网撤回这门课（当前已投 ${course.weight ?: 0} 点，撤退后即被退选）；之后可在「课程」页再点「投权重」把它投回来。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
