@@ -53,7 +53,7 @@ data class EnrollmentUiState(
     val refreshRequest: Int = 0,
 ) {
     val busy: Boolean
-        get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing
+        get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing || autoRefreshing
 
     val budget: EnrollmentWeightBudget
         get() = EnrollmentWeightBudget(
@@ -103,8 +103,10 @@ class EnrollmentViewModel @Inject constructor(
         val meta = repository.meta()
         if (!ok || meta == null) return
         lastAutoRefreshAt = 0L
+        pendingReadRetry = null
+        pendingWriteRetry = null
         applySession(meta)
-        _uiState.update { it.copy(message = "", outcome = null) }
+        _uiState.update { it.copy(message = "", outcome = null, autoRefreshing = false) }
         loadCatalog(reset = true)
         loadSelected()
     }
@@ -150,7 +152,7 @@ class EnrollmentViewModel @Inject constructor(
 
     fun loadCatalog(reset: Boolean = true) {
         val state = _uiState.value
-        if (state.session == null) return
+        if (state.session == null || state.autoRefreshing) return
         if (!reset) {
             loadMore()
             return
@@ -182,7 +184,7 @@ class EnrollmentViewModel @Inject constructor(
 
     fun loadMore() {
         val state = _uiState.value
-        if (state.session == null || state.loadingMore || state.loadingCourses || !state.hasMore) return
+        if (state.session == null || state.autoRefreshing || state.loadingMore || state.loadingCourses || !state.hasMore) return
         _uiState.update { it.copy(loadingMore = true) }
         readBlock(retry = { loadMore() }) {
             val nextPage = _uiState.value.page + 1
@@ -200,7 +202,7 @@ class EnrollmentViewModel @Inject constructor(
 
     fun loadSelected() {
         val state = _uiState.value
-        if (state.session == null || state.loadingSelected) return
+        if (state.session == null || state.autoRefreshing || state.loadingSelected) return
         _uiState.update { it.copy(loadingSelected = true) }
         readBlock(retry = { loadSelected() }) {
             val list = repository.loadSelected()
@@ -210,7 +212,7 @@ class EnrollmentViewModel @Inject constructor(
 
     fun refreshCacheAndReload() {
         val state = _uiState.value
-        if (state.session == null || state.refreshingCache) return
+        if (state.session == null || state.autoRefreshing || state.refreshingCache) return
         _uiState.update { it.copy(refreshingCache = true, message = "正在刷新官网课程缓存…") }
         readBlock(retry = { refreshCacheAndReload() }) {
             repository.refreshCache()
@@ -234,8 +236,9 @@ class EnrollmentViewModel @Inject constructor(
             try {
                 block()
             } catch (error: EnrollmentSessionExpiredException) {
-                if (!triggerAuthRefresh(retry = retry, write = false)) {
-                    finishSessionLost(error.message)
+                when (triggerAuthRefresh(retry = retry, write = false)) {
+                    AuthRefreshDecision.COOLDOWN -> finishSessionLost(error.message)
+                    AuthRefreshDecision.SCHEDULED, AuthRefreshDecision.ALREADY_RUNNING -> Unit
                 }
             } catch (error: EnrollmentNotOpenException) {
                 clearLoadingFlags()
@@ -280,10 +283,10 @@ class EnrollmentViewModel @Inject constructor(
             try {
                 val outcome = block()
                 if (outcome is EnrollmentOutcome.SessionExpired && !retried) {
-                    if (triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)) {
-                        return@launch
+                    val decision = triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)
+                    if (decision == AuthRefreshDecision.COOLDOWN) {
+                        finishSessionLost(outcome.message, forceOutcome = true)
                     }
-                    finishSessionLost(outcome.message, forceOutcome = true)
                     return@launch
                 }
                 _uiState.update { it.copy(writing = false, outcome = outcome) }
@@ -295,10 +298,12 @@ class EnrollmentViewModel @Inject constructor(
                     else -> Unit
                 }
             } catch (error: EnrollmentSessionExpiredException) {
-                val scheduled = !retried && triggerAuthRefresh(
-                    retry = { runWrite(retried = true, block = block) }, write = true,
-                )
-                if (!scheduled) finishSessionLost(error.message, forceOutcome = true)
+                val decision = if (retried) {
+                    AuthRefreshDecision.COOLDOWN
+                } else {
+                    triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)
+                }
+                if (decision == AuthRefreshDecision.COOLDOWN) finishSessionLost(error.message, forceOutcome = true)
             } catch (error: EnrollmentNotOpenException) {
                 clearLoadingFlags()
                 _uiState.update {
@@ -320,11 +325,23 @@ class EnrollmentViewModel @Inject constructor(
      * 冷却窗口内的再次触发直接拒绝——否则「刷新 → 重试 → 又被判失效 → 再刷新」会变成
      * 每秒重建 WebView 的死循环，界面一直闪、点不动。
      */
-    private fun triggerAuthRefresh(retry: () -> Unit, write: Boolean): Boolean {
+    private enum class AuthRefreshDecision { SCHEDULED, ALREADY_RUNNING, COOLDOWN }
+
+    private fun triggerAuthRefresh(retry: () -> Unit, write: Boolean): AuthRefreshDecision {
         val now = System.currentTimeMillis()
-        if (_uiState.value.autoRefreshing || now - lastAutoRefreshAt < AUTO_REFRESH_COOLDOWN_MS) {
+        if (_uiState.value.autoRefreshing) {
+            // 探测已经在跑：把这次失败的操作也记下来，等探测结果回来一起重试，绝不另起一个探测。
+            if (write) {
+                if (pendingWriteRetry == null) pendingWriteRetry = retry
+            } else if (pendingReadRetry == null) {
+                pendingReadRetry = retry
+            }
             clearLoadingFlags()
-            return false
+            return AuthRefreshDecision.ALREADY_RUNNING
+        }
+        if (now - lastAutoRefreshAt < AUTO_REFRESH_COOLDOWN_MS) {
+            clearLoadingFlags()
+            return AuthRefreshDecision.COOLDOWN
         }
         lastAutoRefreshAt = now
         if (write) pendingWriteRetry = retry else pendingReadRetry = retry
@@ -336,7 +353,7 @@ class EnrollmentViewModel @Inject constructor(
                 message = "选课登录态可能已变化，正在尝试自动刷新…",
             )
         }
-        return true
+        return AuthRefreshDecision.SCHEDULED
     }
 
     /** 自动刷新也没拿到可用登录态：停手，清掉会话，让用户重新打开选课官网同步。 */
@@ -378,13 +395,18 @@ class EnrollmentViewModel @Inject constructor(
                     val readRetry = pendingReadRetry
                     pendingWriteRetry = null
                     pendingReadRetry = null
-                    when {
-                        writeRetry != null -> writeRetry()
-                        readRetry != null -> readRetry()
-                        else -> {
-                            loadCatalog(reset = true)
-                            loadSelected()
-                        }
+                    var ran = false
+                    if (writeRetry != null) {
+                        writeRetry()
+                        ran = true
+                    }
+                    if (readRetry != null) {
+                        readRetry()
+                        ran = true
+                    }
+                    if (!ran) {
+                        loadCatalog(reset = true)
+                        loadSelected()
                     }
                 }
                 snapshot != null && snapshot.tokenPresent -> {

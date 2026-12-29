@@ -62,6 +62,8 @@ class EnrollmentPortalActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var statusText by mutableStateOf("正在进入选课系统")
     private var isCompleting by mutableStateOf(false)
+    private var lastUpgradedUrl: String? = null
+    private var upgradeRepeats = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,7 +139,14 @@ class EnrollmentPortalActivity : ComponentActivity() {
         return when (uri.scheme?.lowercase()) {
             "https" -> false
             "http" -> {
-                view?.loadUrl(uri.buildUpon().scheme("https").build().toString())
+                val upgraded = uri.buildUpon().scheme("https").build().toString()
+                // 同一个地址连续被升级两次说明站点在 http/https 之间来回跳，直接拦掉，避免死循环。
+                if (upgraded == lastUpgradedUrl) upgradeRepeats++ else {
+                    lastUpgradedUrl = upgraded
+                    upgradeRepeats = 1
+                }
+                if (upgradeRepeats > 2) return true
+                view?.loadUrl(upgraded)
                 true
             }
             else -> true

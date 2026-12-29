@@ -325,7 +325,7 @@ private fun CoursesTab(
             )
             TextButton(
                 onClick = viewModel::refreshCacheAndReload,
-                enabled = !state.refreshingCache && !state.loadingCourses,
+                enabled = !state.refreshingCache && !state.loadingCourses && !state.autoRefreshing,
             ) {
                 Text(if (state.refreshingCache) "刷新中…" else "刷新缓存")
             }
@@ -742,7 +742,7 @@ private fun WeightDialog(
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(course.weight?.toString() ?: "") }
+    var text by remember(course.clazzId) { mutableStateOf(course.weight?.toString() ?: "") }
     val target = text.toIntOrNull()
     val error = when {
         target == null -> if (text.isBlank()) "请输入目标权重" else "请输入整数"

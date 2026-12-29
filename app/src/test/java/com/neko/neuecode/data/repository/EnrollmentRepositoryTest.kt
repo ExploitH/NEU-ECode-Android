@@ -2,11 +2,13 @@ package com.neko.neuecode.data.repository
 
 import com.neko.neuecode.data.remote.enrollment.EnrollmentHttpClient
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSession
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionExpiredException
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionHeaders
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionStore
 import com.neko.neuecode.data.remote.enrollment.EnrollmentTiming
 import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
 import com.neko.neuecode.domain.enrollment.EnrollmentOutcome
+import com.neko.neuecode.domain.enrollment.EnrollmentSelectedSource
 import com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -17,6 +19,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.util.Collections
 
@@ -128,6 +131,32 @@ class EnrollmentRepositoryTest {
             assertEquals(1, list.size)
             assertEquals(10, list.single().weight)
             assertTrue(fx.paths.contains("/xsxk/volunteer/xgxk/select"))
+        }
+    }
+
+    private fun loginRedirect() = MockResponse()
+        .setResponseCode(302)
+        .addHeader("Location", "https://pass.neu.edu.cn/tpass/login?service=x")
+
+    @Test
+    fun loadSelected_singleSourceSessionSignal_isTreatedAsPartial() = runBlocking {
+        fixture(extra = { path -> if (path == "/xsxk/volunteer/select") loginRedirect() else null }).use { fx ->
+            val list = fx.repository.loadSelected()
+            assertEquals(1, list.size)
+            assertEquals(EnrollmentSelectedSource.GENERAL, list.single().source)
+        }
+    }
+
+    @Test
+    fun loadSelected_allSourcesSessionSignal_throwsSessionExpired() = runBlocking {
+        val selectedPaths = setOf("/xsxk/volunteer/select", "/xsxk/volunteer/xgxk/select", "/xsxk/elective/select")
+        fixture(extra = { path -> if (path in selectedPaths) loginRedirect() else null }).use { fx ->
+            try {
+                fx.repository.loadSelected()
+                fail("expected session expired")
+            } catch (_: EnrollmentSessionExpiredException) {
+                // expected
+            }
         }
     }
 
