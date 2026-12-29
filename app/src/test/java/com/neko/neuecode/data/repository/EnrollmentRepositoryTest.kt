@@ -46,6 +46,7 @@ class EnrollmentRepositoryTest {
         withdrawnAfterDel: Boolean = false,
         failGeneralSelected: Boolean = false,
         searchFields: Map<String, List<String>> = emptyMap(),
+        schoolTerm: String = "",
         extra: ((String) -> MockResponse?)? = null,
     ): Fixture {
         val server = MockWebServer()
@@ -101,6 +102,7 @@ class EnrollmentRepositoryTest {
                     classTypes = emptyList(),
                     remainingWeight = 20,
                     searchFields = searchFields,
+                    schoolTerm = schoolTerm,
                 ),
             ),
         )
@@ -402,6 +404,17 @@ class EnrollmentRepositoryTest {
             assertEquals(2, addCount)
             val last = fx.bodies[fx.paths.lastIndexOf("/xsxk/elective/neu/clazz/weightAdd")]
             assertTrue(last.contains("isConfirm=1"))
+        }
+    }
+
+    @Test
+    fun refreshTermWeight_picksEntryMatchingSchoolTerm() = runBlocking {
+        fixture(schoolTerm = "2026-2027-2", extra = { path ->
+            if (path == "/xsxk/elective/neu/refreshWeight") {
+                json("""{"code":200,"msg":"刷新权重成功","data":[{"termCode":"old-term","weight":"99"},{"termCode":"2026-2027-2","weight":"70"}]}""")
+            } else null
+        }).use { fx ->
+            assertEquals(70, fx.repository.refreshTermWeight())
         }
     }
 }

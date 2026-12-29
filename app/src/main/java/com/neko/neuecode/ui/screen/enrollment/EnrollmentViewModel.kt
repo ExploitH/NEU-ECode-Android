@@ -121,6 +121,7 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(pendingReadd = recentStore.load()) }
         val meta = repository.meta() ?: return
         applySession(meta)
+        refreshTermWeight()
         loadCatalog(reset = true)
         loadSelected()
     }
@@ -133,8 +134,20 @@ class EnrollmentViewModel @Inject constructor(
         pendingWriteRetry = null
         applySession(meta)
         _uiState.update { it.copy(message = "", outcome = null, autoRefreshing = false) }
+        refreshTermWeight()
         loadCatalog(reset = true)
         loadSelected()
+    }
+
+    /** 用 refreshWeight 接口刷新剩余权重（页面 termWeight 常为 {}，快照抓不到）。 */
+    private fun refreshTermWeight() {
+        if (_uiState.value.session == null) return
+        viewModelScope.launch {
+            val weight = runCatching { repository.refreshTermWeight() }.getOrNull() ?: return@launch
+            if (_uiState.value.session == null) return@launch
+            repository.updateRemainingWeight(weight)
+            _uiState.update { state -> state.copy(session = state.session?.copy(remainingWeight = weight)) }
+        }
     }
 
     private fun applySession(meta: EnrollmentSessionMeta) {
@@ -415,7 +428,10 @@ class EnrollmentViewModel @Inject constructor(
                 when (outcome) {
                     is EnrollmentOutcome.Success,
                     is EnrollmentOutcome.AlreadyWithdrawn,
-                    is EnrollmentOutcome.Enqueued -> loadSelected()
+                    is EnrollmentOutcome.Enqueued -> {
+                        loadSelected()
+                        refreshTermWeight()
+                    }
                     is EnrollmentOutcome.NotOpen -> _uiState.update { it.copy(outsideWindow = true) }
                     else -> Unit
                 }
@@ -576,6 +592,7 @@ class EnrollmentViewModel @Inject constructor(
                 campus = m.campus.ifBlank { prev.campus },
                 batchName = m.batchName.ifBlank { prev.batchName },
                 typeName = m.typeName.ifBlank { prev.typeName },
+                schoolTerm = m.schoolTerm.ifBlank { prev.schoolTerm },
                 mode = if (m.mode == EnrollmentBatchMode.UNKNOWN) prev.mode else m.mode,
             ),
         )

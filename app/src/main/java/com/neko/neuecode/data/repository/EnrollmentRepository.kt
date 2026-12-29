@@ -108,6 +108,33 @@ class EnrollmentRepository @Inject constructor(
         )
     }
 
+    /**
+     * 剩余权重（termWeight）兜底接口：POST /elective/neu/refreshWeight → data = [{termCode, weight}]，
+     * 取 termCode == 当前轮次 schoolTerm 的那条。页面里的 termWeight 要等 studentInfo 加载后才会从 {} 变成数字，
+     * 快照阶段经常抓不到，所以用这个接口补。失败/解析不到返回 null。
+     */
+    suspend fun refreshTermWeight(): Int? {
+        return try {
+            val session = requireSession()
+            val env = postJson(session, EnrollmentEndpoint.TERM_WEIGHT, EnrollmentRequestBody.Json())
+            val list = env.data?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+            val term = session.meta.schoolTerm
+            var picked: Int? = null
+            var first: Int? = null
+            list.forEach { el ->
+                val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val w = obj.get("weight")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.toDoubleOrNull()?.toInt()
+                    ?: return@forEach
+                if (first == null) first = w
+                val code = obj.get("termCode")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                if (term.isNotBlank() && code == term) picked = w
+            }
+            picked ?: first
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     /** 三个已选接口串行读取并去重合并；单个接口普通失败不打断，全部失败才抛出。 */
     suspend fun loadSelected(): List<EnrollmentSelectedCourse> {
         val session = requireSession()

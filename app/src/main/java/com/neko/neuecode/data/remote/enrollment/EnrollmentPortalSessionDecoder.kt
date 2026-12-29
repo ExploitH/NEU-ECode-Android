@@ -47,6 +47,7 @@ object EnrollmentPortalSessionDecoder {
                 loggedIn = loggedIn,
                 loggedOut = loggedOut,
                 searchFields = root.searchFields(),
+                schoolTerm = root.string("schoolTerm").trim(),
             )
         }.getOrNull()
     }

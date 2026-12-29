@@ -61,6 +61,8 @@ data class EnrollmentSessionMeta(
     val remainingWeight: Int? = null,
     /** 官网 searchString 映射：clazzType → 该分类支持的服务端筛选字段（含 KEY 才支持关键词搜索）。 */
     val searchFields: Map<String, List<String>> = emptyMap(),
+    /** 当前轮次的学期码（currentBatch.schoolTerm），用于匹配 termWeightList 里的 termCode。 */
+    val schoolTerm: String = "",
 ) {
     val displayName: String get() = batchName.ifBlank { "当前选课轮次" }
     val modeLabel: String get() = typeName.ifBlank { mode.label }

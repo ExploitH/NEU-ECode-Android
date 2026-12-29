@@ -129,6 +129,7 @@ internal object EnrollmentPortalWeb {
               window.axios?.defaults?.headers?.Authorization || '');
             const params = new URLSearchParams(location.search);
             const batchId = text(params.get('batchId') || batch?.code);
+            const schoolTerm = text((storedBatch && storedBatch.schoolTerm) || batch?.schoolTerm);
             const menu = grab?.menuData?.menuList || grab?.lcParam?.currentBatch?.menuList || batch?.menuList || [];
             const seen = {};
             const classTypes = [];
@@ -173,7 +174,8 @@ internal object EnrollmentPortalWeb {
               remainingWeight,
               loggedIn,
               loggedOut: explicitlyLoggedOut,
-              searchFields
+              searchFields,
+              schoolTerm
             });
           } catch (e) {
             return JSON.stringify({ ok: false, error: true });

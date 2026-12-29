@@ -25,6 +25,7 @@ data class EnrollmentSessionHeaders(
 enum class EnrollmentEndpoint(val path: String, val contentType: String) {
     CATALOG("/elective/clazz/list", JSON_CONTENT_TYPE),
     REFRESH("/elective/refresh", JSON_CONTENT_TYPE),
+    TERM_WEIGHT("/elective/neu/refreshWeight", JSON_CONTENT_TYPE),
     ADD("/elective/clazz/add", FORM_CONTENT_TYPE),
     WEIGHT_ADD("/elective/neu/clazz/weightAdd", FORM_CONTENT_TYPE),
     DEL("/elective/neu/clazz/del", FORM_CONTENT_TYPE),
