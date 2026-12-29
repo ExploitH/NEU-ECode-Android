@@ -301,8 +301,8 @@ private fun SessionHeader(
                 }
                 if (session.mode == EnrollmentBatchMode.WEIGHT || session.remainingWeight != null) {
                     val remaining = session.remainingWeight
-                    val assigned = if (state.selectedLoaded) state.selected.mapNotNull { it.weight }.sum() else null
-                    val total = if (remaining != null && assigned != null) remaining + assigned else null
+                    // 总数用 VM 里的稳定值：写操作/回读中途不跟着剩余或已选单边跳。
+                    val total = state.weightTotal?.takeIf { remaining != null }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -323,7 +323,7 @@ private fun SessionHeader(
                         )
                         if (total != null && total > 0) {
                             LinearProgressIndicator(
-                                progress = { (remaining ?: 0).toFloat() / total.toFloat() },
+                                progress = { ((remaining ?: 0).toFloat() / total.toFloat()).coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(6.dp)

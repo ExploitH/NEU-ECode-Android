@@ -64,7 +64,22 @@ data class EnrollmentUiState(
     val pendingReadd: EnrollmentPendingReadd? = null,
     /** 各分类课程总数（探测 pageSize=1 的 total）；null=探测中/失败。 */
     val categoryCounts: Map<String, Int?> = emptyMap(),
+    /** refreshWeight 请求在路上。 */
+    val weightRefreshing: Boolean = false,
+    /**
+     * 顶部权重条的「总数」= 已选可调权重 + 剩余，只在两边都回读完、没有写操作时才重算；
+     * 中间态（剩余已变、已选还没回来，或反过来）一律沿用上一次的稳定值，避免 105→140→105 跳动。
+     */
+    val weightTotal: Int? = null,
 ) {
+    /** 已选与剩余都处于同一次回读之后，可以重算总数；否则返回 null。 */
+    val settledWeightTotal: Int?
+        get() {
+            if (writing || loadingSelected || weightRefreshing || autoRefreshing || !selectedLoaded) return null
+            val remaining = session?.remainingWeight ?: return null
+            return remaining + budget.assigned
+        }
+
     val busy: Boolean
         get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing || autoRefreshing
 
@@ -112,6 +127,14 @@ class EnrollmentViewModel @Inject constructor(
     init {
         // 写操作/长流程的步骤进度直接显示到状态条。
         repository.progressListener = { message -> _uiState.update { it.copy(message = message) } }
+        viewModelScope.launch {
+            _uiState.collect { state ->
+                val settled = state.settledWeightTotal
+                if (settled != null && settled != state.weightTotal) {
+                    _uiState.update { it.copy(weightTotal = it.settledWeightTotal ?: it.weightTotal) }
+                }
+            }
+        }
     }
 
     /** 会话失效时暂存的「刷新完再试一次」动作（读、写分开，避免重复弹窗）。 */
@@ -174,11 +197,17 @@ class EnrollmentViewModel @Inject constructor(
     /** 用 refreshWeight 接口刷新剩余权重（页面 termWeight 常为 {}，快照抓不到）。 */
     private fun refreshTermWeight() {
         if (_uiState.value.session == null) return
+        _uiState.update { it.copy(weightRefreshing = true) }
         viewModelScope.launch {
-            val weight = runCatching { repository.refreshTermWeight() }.getOrNull() ?: return@launch
-            if (_uiState.value.session == null) return@launch
+            val weight = runCatching { repository.refreshTermWeight() }.getOrNull()
+            if (weight == null || _uiState.value.session == null) {
+                _uiState.update { it.copy(weightRefreshing = false) }
+                return@launch
+            }
             repository.updateRemainingWeight(weight)
-            _uiState.update { state -> state.copy(session = state.session?.copy(remainingWeight = weight)) }
+            _uiState.update { state ->
+                state.copy(weightRefreshing = false, session = state.session?.copy(remainingWeight = weight))
+            }
         }
     }
 
@@ -191,6 +220,8 @@ class EnrollmentViewModel @Inject constructor(
                 classTypes = types,
                 classType = keep ?: types.firstOrNull()?.code.orEmpty(),
                 outsideWindow = false,
+                // 换轮次后总权重口径不同，丢掉旧的稳定值，等新一轮回读。
+                weightTotal = state.weightTotal.takeIf { state.session?.batchId == meta.batchId },
             )
         }
     }
@@ -456,7 +487,11 @@ class EnrollmentViewModel @Inject constructor(
                     }
                     return@launch
                 }
-                _uiState.update { it.copy(writing = false, outcome = outcome, message = "") }
+                val resync = outcome is EnrollmentOutcome.Success ||
+                    outcome is EnrollmentOutcome.AlreadyWithdrawn ||
+                    outcome is EnrollmentOutcome.Enqueued
+                // 与 writing=false 同一次提交：不留「写完了但还没开始回读」的空档让总数被重算。
+                _uiState.update { it.copy(writing = false, weightRefreshing = resync || it.weightRefreshing, outcome = outcome, message = "") }
                 when (outcome) {
                     is EnrollmentOutcome.Success,
                     is EnrollmentOutcome.AlreadyWithdrawn,
