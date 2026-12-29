@@ -48,6 +48,23 @@ object EnrollmentPortalSessionDecoder {
                 loggedOut = loggedOut,
                 searchFields = root.searchFields(),
                 schoolTerm = root.string("schoolTerm").trim(),
+                batches = root.array("batches").mapNotNull { item ->
+                    val obj = item.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                    val code = obj.string("code").trim()
+                    if (code.isBlank()) return@mapNotNull null
+                    com.neko.neuecode.domain.enrollment.EnrollmentBatch(
+                        code = code,
+                        name = obj.string("name").trim(),
+                        schoolTerm = obj.string("schoolTerm").trim(),
+                        typeCode = obj.string("typeCode").trim(),
+                        typeName = obj.string("typeName").trim(),
+                        canSelect = obj.get("canSelect")?.takeIf { it.isJsonPrimitive }?.let { el ->
+                            val raw = el.asString.trim()
+                            raw == "1" || raw.equals("true", true) || raw == "是"
+                        } ?: true,
+                        reason = obj.string("reason").trim(),
+                    )
+                }.distinctBy { it.code },
             )
         }.getOrNull()
     }

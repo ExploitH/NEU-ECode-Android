@@ -30,6 +30,7 @@ data class EnrollmentPortalSnapshot(
     val loggedOut: Boolean = false,
     val searchFields: Map<String, List<String>> = emptyMap(),
     val schoolTerm: String = "",
+    val batches: List<com.neko.neuecode.domain.enrollment.EnrollmentBatch> = emptyList(),
 ) {
     val tokenPresent: Boolean get() = authorization.isNotBlank() && !loggedOut
     val batchPresent: Boolean get() = batchId.isNotBlank()
@@ -47,6 +48,7 @@ data class EnrollmentPortalSnapshot(
             remainingWeight = remainingWeight,
             searchFields = searchFields,
             schoolTerm = schoolTerm,
+            batches = batches,
         ),
     )
 }

@@ -3,6 +3,7 @@ package com.neko.neuecode.ui.screen.enrollment
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Schedule
@@ -33,7 +36,11 @@ import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neko.neuecode.domain.enrollment.EnrollmentBatch
 import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
 import com.neko.neuecode.domain.enrollment.EnrollmentClassTypes
 import com.neko.neuecode.domain.enrollment.EnrollmentCourse
@@ -90,6 +99,9 @@ fun EnrollmentScreen(
     }
     val openPortal: () -> Unit = {
         portalLauncher.launch(EnrollmentPortalActivity.createIntent(context))
+    }
+    val openPortalForBatch: (String) -> Unit = { code ->
+        portalLauncher.launch(EnrollmentPortalActivity.createIntent(context, code))
     }
 
     LaunchedEffect(Unit) { viewModel.onScreenStarted() }
@@ -124,7 +136,7 @@ fun EnrollmentScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                SessionHeader(state = state, onOpenPortal = openPortal)
+                SessionHeader(state = state, onOpenPortal = openPortal, onSelectBatch = { batch -> openPortalForBatch(batch.code) })
                 if (state.message.isNotBlank()) {
                     InfoBanner(
                         icon = if (state.outsideWindow) Icons.Outlined.Schedule else Icons.Outlined.Info,
@@ -165,13 +177,14 @@ fun EnrollmentScreen(
 }
 
 @Composable
-private fun SessionHeader(state: EnrollmentUiState, onOpenPortal: () -> Unit) {
+private fun SessionHeader(
+    state: EnrollmentUiState,
+    onOpenPortal: () -> Unit,
+    onSelectBatch: (EnrollmentBatch) -> Unit,
+) {
     val session = state.session
-    Panel(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+    Panel(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             if (session == null) {
                 Text(
                     if (state.outsideWindow) "当前没有可用的选课轮次" else "尚未同步选课会话",
@@ -181,11 +194,13 @@ private fun SessionHeader(state: EnrollmentUiState, onOpenPortal: () -> Unit) {
                     "先打开选课官网完成登录并进入当前轮次；返回后这里会显示课程、已选和权重。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
                 if (state.autoRefreshing) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text("正在自动刷新登录态…", style = MaterialTheme.typography.bodySmall)
@@ -195,53 +210,145 @@ private fun SessionHeader(state: EnrollmentUiState, onOpenPortal: () -> Unit) {
                     onClick = onOpenPortal,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(top = 8.dp),
                 ) { Text("打开选课官网") }
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        session.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Tag(
-                        session.modeLabel,
-                        emphasized = session.mode != EnrollmentBatchMode.UNKNOWN,
-                    )
-                }
-                val facts = buildList {
-                    if (session.campus.isNotBlank()) add("校区 ${session.campus}")
-                    if (session.mode == EnrollmentBatchMode.WEIGHT || session.remainingWeight != null) {
-                        add(
-                            if (session.remainingWeight != null) "剩余权重 ${session.remainingWeight}"
-                            else "剩余权重 —",
+                var expanded by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !state.busy) { expanded = true }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                listOf(session.schoolTerm, session.displayName)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" "),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                Icons.Outlined.ExpandMore,
+                                contentDescription = "切换阶段 / 重新同步",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            session.batches.forEach { batch ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                batch.name.ifBlank { "未命名轮次" },
+                                                fontWeight = if (batch.code == session.batchId) FontWeight.SemiBold
+                                                else FontWeight.Normal,
+                                            )
+                                            val sub = listOf(
+                                                batch.schoolTerm,
+                                                batch.modeLabel,
+                                                if (batch.canSelect) "" else batch.reason.ifBlank { "当前不可选" },
+                                            ).filter { it.isNotBlank() }.joinToString(" · ")
+                                            if (sub.isNotBlank()) {
+                                                Text(
+                                                    sub,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    enabled = batch.canSelect && !state.busy,
+                                    onClick = {
+                                        expanded = false
+                                        if (batch.code != session.batchId) onSelectBatch(batch)
+                                    },
+                                    trailingIcon = if (batch.code == session.batchId) {
+                                        { Icon(Icons.Outlined.Check, contentDescription = "当前轮次") }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                            if (session.batches.isNotEmpty()) HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("重新同步选课会话") },
+                                onClick = {
+                                    expanded = false
+                                    onOpenPortal()
+                                },
+                            )
+                        }
+                    }
+                    if (state.autoRefreshing) {
+                        Text(
+                            "自动刷新中",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    } else {
+                        Tag(session.modeLabel, emphasized = session.mode != EnrollmentBatchMode.UNKNOWN)
+                    }
+                }
+                if (session.mode == EnrollmentBatchMode.WEIGHT || session.remainingWeight != null) {
+                    val remaining = session.remainingWeight
+                    val assigned = if (state.selectedLoaded) state.selected.mapNotNull { it.weight }.sum() else null
+                    val total = if (remaining != null && assigned != null) remaining + assigned else null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            if (remaining != null) {
+                                "剩余 $remaining" + (total?.let { " / 共 $it" } ?: "")
+                            } else {
+                                "剩余 —"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (remaining == 0) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (total != null && total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (remaining ?: 0).toFloat() / total.toFloat() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = if (remaining == 0) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            )
+                        }
                     }
                     if (session.mode == EnrollmentBatchMode.UNKNOWN && session.batchId.isNotBlank()) {
-                        add("未识别轮次类型")
-                    }
-                }
-                if (facts.isNotEmpty()) {
-                    Text(
-                        facts.joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onOpenPortal) { Text("重新同步选课会话") }
-                    Spacer(Modifier.weight(1f))
-                    if (state.autoRefreshing) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Text("自动刷新中", style = MaterialTheme.typography.bodySmall)
-                        }
+                        Text(
+                            "未识别轮次类型",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -277,6 +384,13 @@ private fun CoursesTab(
     var confirmCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
     var weightCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
     var pendingDialog by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var showEmptyTypes by remember { mutableStateOf(false) }
+    // 探测到 0 门的分类默认收起，放进「其他 N」里，不再占一整排。
+    val hiddenTypes = if (showEmptyTypes) emptyList() else types.filter {
+        (state.categoryCounts[it.code] ?: -1) == 0 && it.code != state.classType
+    }
+    val visibleTypes = if (hiddenTypes.isEmpty()) types else types - hiddenTypes.toSet()
     Column(Modifier.fillMaxSize()) {
         state.pendingReadd?.let { pending ->
             val stillSelected = state.selectedLoaded && state.selected.any { it.clazzId == pending.clazzId }
@@ -315,36 +429,48 @@ private fun CoursesTab(
             }
         }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(types, key = { it.code }) { type ->
+            items(visibleTypes, key = { it.code }) { type ->
+                val count = state.categoryCounts[type.code]
                 FilterChip(
                     selected = type.code == state.classType,
                     onClick = { viewModel.selectClassType(type.code) },
-                    label = { Text(type.name) },
+                    label = { Text(if (count != null) "${type.name} $count" else type.name, maxLines = 1) },
                 )
             }
-        }
-        OutlinedTextField(
-            value = state.search,
-            onValueChange = viewModel::setSearch,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            placeholder = { Text("搜索课程：课程名 / 教师 / 班号") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            trailingIcon = if (state.search.isNotEmpty()) {
-                {
-                    IconButton(onClick = { viewModel.setSearch("") }) {
-                        Icon(Icons.Outlined.Close, contentDescription = "清空筛选")
-                    }
+            if (hiddenTypes.isNotEmpty()) {
+                item(key = "__empty_types__") {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showEmptyTypes = true },
+                        label = { Text("其他 ${hiddenTypes.size}") },
+                    )
                 }
-            } else {
-                null
-            },
-            singleLine = true,
-        )
+            }
+        }
+        if (searchOpen || state.search.isNotBlank()) {
+            OutlinedTextField(
+                value = state.search,
+                onValueChange = viewModel::setSearch,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                placeholder = { Text("搜索课程：课程名 / 教师 / 班号") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = if (state.search.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { viewModel.setSearch("") }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "清空筛选")
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -364,6 +490,13 @@ private fun CoursesTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(
+                onClick = {
+                    if (searchOpen && state.search.isBlank()) searchOpen = false else searchOpen = true
+                },
+            ) {
+                Icon(Icons.Outlined.Search, contentDescription = "搜索课程")
+            }
             TextButton(
                 onClick = viewModel::refreshCacheAndReload,
                 enabled = !state.refreshingCache && !state.loadingCourses && !state.autoRefreshing,
@@ -400,8 +533,8 @@ private fun CoursesTab(
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val selectedIds = state.selected.map { it.clazzId }.toSet()
                     items(state.visibleCourses, key = { it.clazzId }) { course ->
@@ -521,8 +654,8 @@ private fun CourseCard(
 ) {
     Panel {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -649,22 +782,21 @@ private fun SelectedTab(
             .fillMaxSize()
             .padding(horizontal = 12.dp),
     ) {
-        Panel(Modifier.padding(top = 6.dp)) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("权重余额", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("可调已投 ${budget.assigned}", style = MaterialTheme.typography.bodyMedium)
+        Panel(Modifier.padding(top = 4.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("可调已投 ${budget.assigned}", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        if (budget.remaining != null) "剩余 ${budget.remaining}" else "剩余未知",
-                        style = MaterialTheme.typography.bodyMedium,
+                        if (budget.remaining != null) "剩余 ${budget.remaining}" else "剩余 —",
+                        style = MaterialTheme.typography.labelLarge,
                     )
                     budget.allocatable?.let {
                         Text(
                             "可分配 $it",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -718,7 +850,7 @@ private fun SelectedTab(
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
                     items(state.selected, key = { it.clazzId }) { course ->
@@ -797,8 +929,8 @@ private fun SelectedCard(
     val editable = course.weightEditable(session)
     Panel {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

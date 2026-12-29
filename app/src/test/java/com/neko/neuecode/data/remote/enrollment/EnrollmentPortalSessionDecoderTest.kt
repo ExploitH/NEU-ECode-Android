@@ -57,4 +57,23 @@ class EnrollmentPortalSessionDecoderTest {
         val snapshot = EnrollmentPortalSessionDecoder.decode(raw)!!
         assertEquals(listOf("XGKC"), snapshot.classTypes.map { it.code })
     }
+
+    @Test
+    fun decodesBatchListWithSelectFlagsAndReasons() {
+        val raw = """{"ok":true,"authorization":"TOKEN","batchId":"B1","batchName":"选修课初选","typeCode":"04",
+            "batches":[
+              {"code":"B1","name":"选修课初选","schoolTerm":"2026-2027-2","typeCode":"04","typeName":"权重","canSelect":true,"reason":""},
+              {"code":"B2","name":"辅修选课","schoolTerm":"2026-2027-2","typeCode":"02","typeName":"抢选","canSelect":false,"reason":"不在选课轮次名单内"}
+            ]}"""
+        val snapshot = EnrollmentPortalSessionDecoder.decode(raw)!!
+        val batches = snapshot.batches
+        assertEquals(2, batches.size)
+        assertEquals("B1", batches[0].code)
+        assertTrue(batches[0].canSelect)
+        assertEquals("权重", batches[0].modeLabel)
+        assertFalse(batches[1].canSelect)
+        assertEquals("不在选课轮次名单内", batches[1].reason)
+        assertEquals("抢选", batches[1].modeLabel)
+        assertEquals(2, snapshot.toSession().meta.batches.size)
+    }
 }

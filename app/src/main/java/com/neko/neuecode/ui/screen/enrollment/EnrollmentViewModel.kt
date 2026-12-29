@@ -20,6 +20,7 @@ import com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta
 import com.neko.neuecode.domain.enrollment.EnrollmentWeightBudget
 import com.neko.neuecode.ui.enrollment.EnrollmentPortalWeb
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,8 @@ data class EnrollmentUiState(
     val total: Int? = null,
     /** 最近一次撤回/被退选的课：课程页顶部给「再投一次」快捷入口。 */
     val pendingReadd: EnrollmentPendingReadd? = null,
+    /** 各分类课程总数（探测 pageSize=1 的 total）；null=探测中/失败。 */
+    val categoryCounts: Map<String, Int?> = emptyMap(),
 ) {
     val busy: Boolean
         get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing || autoRefreshing
@@ -104,6 +107,7 @@ class EnrollmentViewModel @Inject constructor(
     private var started = false
     private var searchJob: Job? = null
     private var servedKeyword: String = ""
+    private var categoryProbeJob: Job? = null
 
     init {
         // 写操作/长流程的步骤进度直接显示到状态条。
@@ -122,6 +126,7 @@ class EnrollmentViewModel @Inject constructor(
         val meta = repository.meta() ?: return
         applySession(meta)
         refreshTermWeight()
+        probeCategories()
         loadCatalog(reset = true)
         loadSelected()
     }
@@ -135,8 +140,35 @@ class EnrollmentViewModel @Inject constructor(
         applySession(meta)
         _uiState.update { it.copy(message = "", outcome = null, autoRefreshing = false) }
         refreshTermWeight()
+        probeCategories()
         loadCatalog(reset = true)
         loadSelected()
+    }
+
+    /** 逐个探测分类的课程数（pageSize=1 只看 total）：chip 上显示数量、0 门的隐藏。 */
+    private fun probeCategories() {
+        val types = _uiState.value.session?.classTypes.orEmpty().filter { it.code != EnrollmentClassTypes.ALL }
+        if (types.isEmpty()) return
+        categoryProbeJob?.cancel()
+        _uiState.update { it.copy(categoryCounts = types.associate { t -> t.code to null }) }
+        categoryProbeJob = viewModelScope.launch {
+            for (type in types) {
+                val total = try {
+                    repository.loadCatalog(type.code, 1, pageSize = 1).total
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                _uiState.update { it.copy(categoryCounts = it.categoryCounts + (type.code to total)) }
+            }
+            // 当前选中的分类一门课都没有时，自动跳到第一个有课的分类（仅探测完成后一次）。
+            val state = _uiState.value
+            if (state.session != null && state.categoryCounts[state.classType] == 0) {
+                state.session?.classTypes?.firstOrNull { (state.categoryCounts[it.code] ?: 0) > 0 }
+                    ?.let { selectClassType(it.code) }
+            }
+        }
     }
 
     /** 用 refreshWeight 接口刷新剩余权重（页面 termWeight 常为 {}，快照抓不到）。 */
@@ -593,6 +625,7 @@ class EnrollmentViewModel @Inject constructor(
                 batchName = m.batchName.ifBlank { prev.batchName },
                 typeName = m.typeName.ifBlank { prev.typeName },
                 schoolTerm = m.schoolTerm.ifBlank { prev.schoolTerm },
+                batches = m.batches.ifEmpty { prev.batches },
                 mode = if (m.mode == EnrollmentBatchMode.UNKNOWN) prev.mode else m.mode,
             ),
         )

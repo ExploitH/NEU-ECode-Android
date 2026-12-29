@@ -63,8 +63,25 @@ data class EnrollmentSessionMeta(
     val searchFields: Map<String, List<String>> = emptyMap(),
     /** 当前轮次的学期码（currentBatch.schoolTerm），用于匹配 termWeightList 里的 termCode。 */
     val schoolTerm: String = "",
+    /** 官网页面的轮次列表（electiveBatchList），顶部阶段下拉用。 */
+    val batches: List<EnrollmentBatch> = emptyList(),
 ) {
     val displayName: String get() = batchName.ifBlank { "当前选课轮次" }
+    val modeLabel: String get() = typeName.ifBlank { mode.label }
+}
+
+/** 选课轮次（官网 lcParam.electiveBatchList 的一项）。 */
+data class EnrollmentBatch(
+    val code: String,
+    val name: String,
+    val schoolTerm: String = "",
+    val typeCode: String = "",
+    val typeName: String = "",
+    val canSelect: Boolean = true,
+    /** 不能选时的官网原话（noSelectReason / noSelectXjztMc）。 */
+    val reason: String = "",
+) {
+    val mode: EnrollmentBatchMode get() = EnrollmentBatchMode.from(typeCode)
     val modeLabel: String get() = typeName.ifBlank { mode.label }
 }
 

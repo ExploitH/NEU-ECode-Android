@@ -25,6 +25,12 @@ internal object EnrollmentPortalWeb {
         if (code.isEmpty()) return START_URL
         return GRABLESONS_URL + "?batchId=" + android.net.Uri.encode(code)
     }
+    /** 入口：有指定轮次时直接打开该轮次的选课页（登录态有效时不必再手动点轮次）；没有就走 CAS。 */
+    fun entryUrl(batchId: String?): String {
+        val code = batchId?.trim().orEmpty()
+        if (code.isEmpty()) return START_URL
+        return GRABLESONS_URL + "?batchId=" + android.net.Uri.encode(code)
+    }
     const val COOKIE_URL = "https://jwxk.neu.edu.cn/xsxk/"
 
     /** 自动刷新探测的等待上限；到点仍没有 token 视为未登录。 */
@@ -130,6 +136,29 @@ internal object EnrollmentPortalWeb {
             const params = new URLSearchParams(location.search);
             const batchId = text(params.get('batchId') || batch?.code);
             const schoolTerm = text((storedBatch && storedBatch.schoolTerm) || batch?.schoolTerm);
+            const batches = [];
+            try {
+              const seenBatch = {};
+              const list = [].concat(
+                Array.isArray(grab?.lcParam?.electiveBatchList) ? grab.lcParam.electiveBatchList : [],
+                Array.isArray(grab?.lcParam?.expElectiveBatchList) ? grab.lcParam.expElectiveBatchList : []
+              );
+              list.forEach((b) => {
+                const code = text(b?.code || b?.batchId);
+                if (!code || seenBatch[code]) return;
+                seenBatch[code] = true;
+                const raw = b?.canSelect;
+                batches.push({
+                  code,
+                  name: text(b?.name),
+                  schoolTerm: text(b?.schoolTerm),
+                  typeCode: text(b?.typeCode),
+                  typeName: text(b?.typeName),
+                  canSelect: raw === undefined || raw === null ? true : (raw === 1 || raw === true || String(raw).trim() === '1' || String(raw).trim().toLowerCase() === 'true'),
+                  reason: text(b?.noSelectReason || b?.noSelectXjztMc)
+                });
+              });
+            } catch (_) {}
             const menu = grab?.menuData?.menuList || grab?.lcParam?.currentBatch?.menuList || batch?.menuList || [];
             const seen = {};
             const classTypes = [];
@@ -175,7 +204,8 @@ internal object EnrollmentPortalWeb {
               loggedIn,
               loggedOut: explicitlyLoggedOut,
               searchFields,
-              schoolTerm
+              schoolTerm,
+              batches
             });
           } catch (e) {
             return JSON.stringify({ ok: false, error: true });

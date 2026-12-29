@@ -68,10 +68,12 @@ class EnrollmentPortalActivity : ComponentActivity() {
     private var isCompleting by mutableStateOf(false)
     private var lastUpgradedUrl: String? = null
     private var upgradeRepeats = 0
+    private var targetBatchId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setResult(Activity.RESULT_CANCELED)
+        targetBatchId = intent.getStringExtra(EXTRA_BATCH_ID)?.takeIf { it.isNotBlank() }
         setContent {
             NeuECodeTheme {
                 EnrollmentPortalScreen(
@@ -82,7 +84,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
                     onWebViewReady = { view ->
                         webView = view
                         configureWebView(view)
-                        view.loadUrl(EnrollmentPortalWeb.START_URL)
+                        view.loadUrl(EnrollmentPortalWeb.entryUrl(targetBatchId))
                     },
                 )
             }
@@ -199,7 +201,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
         val target = if (current.contains(EnrollmentPortalWeb.JWXK_HOST)) {
             EnrollmentPortalWeb.START_URL + "&renew=true"
         } else {
-            EnrollmentPortalWeb.START_URL
+            EnrollmentPortalWeb.entryUrl(targetBatchId)
         }
         statusText = "正在重新加载选课官网…"
         webView.loadUrl(target)
@@ -255,8 +257,12 @@ class EnrollmentPortalActivity : ComponentActivity() {
     }
 
     companion object {
-        fun createIntent(context: Context): Intent =
-            Intent(context, EnrollmentPortalActivity::class.java)
+        const val EXTRA_BATCH_ID = "batch_id"
+
+        fun createIntent(context: Context, batchId: String? = null): Intent =
+            Intent(context, EnrollmentPortalActivity::class.java).apply {
+                if (!batchId.isNullOrBlank()) putExtra(EXTRA_BATCH_ID, batchId)
+            }
     }
 }
 
