@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -859,6 +860,17 @@ private fun SelectedTab(
     val budget = state.budget
     var weightTarget by remember { mutableStateOf<EnrollmentSelectedCourse?>(null) }
     var withdrawTarget by remember { mutableStateOf<EnrollmentSelectedCourse?>(null) }
+    var batchOpen by remember { mutableStateOf(false) }
+    if (batchOpen || state.batchRun != null) {
+        BatchAdjustDialog(
+            state = state,
+            onStart = viewModel::runBatch,
+            onClose = {
+                viewModel.dismissBatchRun()
+                batchOpen = false
+            },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -905,6 +917,16 @@ private fun SelectedTab(
                     .weight(1f)
                     .padding(vertical = 8.dp),
             )
+            if (session.mode == EnrollmentBatchMode.WEIGHT && state.editableSelected.isNotEmpty()) {
+                TextButton(
+                    onClick = { batchOpen = true },
+                    enabled = !state.busy && budget.remaining != null,
+                ) {
+                    Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("批量调整")
+                }
+            }
         }
         PullRefreshArea(
             refreshing = state.loadingSelected || state.weightRefreshing,

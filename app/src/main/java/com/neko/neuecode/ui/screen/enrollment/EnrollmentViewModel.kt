@@ -9,6 +9,11 @@ import com.neko.neuecode.data.remote.enrollment.EnrollmentSession
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionExpiredException
 import com.neko.neuecode.data.repository.EnrollmentRecentStore
 import com.neko.neuecode.data.repository.EnrollmentRepository
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchPlan
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchPlanner
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchRun
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchRunner
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchStepKind
 import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
 import com.neko.neuecode.domain.enrollment.EnrollmentClassType
 import com.neko.neuecode.domain.enrollment.EnrollmentClassTypes
@@ -99,7 +104,16 @@ data class EnrollmentUiState(
     val sort: EnrollmentSort = EnrollmentSort.DEFAULT,
     val hideConflict: Boolean = false,
     val hideOversubscribed: Boolean = false,
+    /** 批量调整正在执行/刚执行完；界面用它画步骤进度。 */
+    val batchRun: EnrollmentBatchRun? = null,
 ) {
+    /** 当前轮次里可以调权重的已选课（批量调整只动这些）。 */
+    val editableSelected: List<EnrollmentSelectedCourse>
+        get() {
+            val meta = session ?: return emptyList()
+            return selected.filter { it.weightEditable(meta) }
+        }
+
     val filtersActive: Boolean get() = sort != EnrollmentSort.DEFAULT || hideConflict || hideOversubscribed
 
     /** 已选与剩余都处于同一次回读之后，可以重算总数；否则返回 null。 */
@@ -522,6 +536,63 @@ class EnrollmentViewModel @Inject constructor(
             }
             outcome
         }
+    }
+
+    /**
+     * 批量调整：按 [EnrollmentBatchPlanner] 排好的顺序一步步做。每步复用单门课的改权重/撤回流程（自带恢复原权重），
+     * 某步失败就停。登录过期也直接停，不自动重试：半途重连后再接着写太冒险。
+     */
+    fun runBatch(targets: Map<String, Int>) {
+        val state = _uiState.value
+        if (state.writing || state.autoRefreshing || state.batchRun?.finished == false) return
+        val plan = EnrollmentBatchPlanner.plan(state.editableSelected, targets, state.session?.remainingWeight)
+        if (plan !is EnrollmentBatchPlan.Ready) {
+            if (plan is EnrollmentBatchPlan.Invalid) _uiState.update { it.copy(outcome = EnrollmentOutcome.Failed(plan.reason)) }
+            return
+        }
+        _uiState.update { it.copy(writing = true, message = "", batchRun = EnrollmentBatchRun(plan)) }
+        viewModelScope.launch {
+            try {
+                EnrollmentBatchRunner.run(
+                    plan,
+                    execute = { step ->
+                        val outcome = if (step.kind == EnrollmentBatchStepKind.WITHDRAW) {
+                            repository.withdrawWeight(step.clazzId)
+                        } else {
+                            repository.changeWeight(step.clazzId, step.to)
+                        }
+                        when {
+                            outcome is EnrollmentOutcome.Success || outcome is EnrollmentOutcome.AlreadyWithdrawn ->
+                                bumpRemaining(step.refund)
+                            outcome is EnrollmentOutcome.Failed && outcome.message.contains(EnrollmentRepository.RESTORE_FAILED_MARK) ->
+                                rememberPending(step.clazzId, step.name, step.clazzType, step.from)
+                        }
+                        if (step.kind == EnrollmentBatchStepKind.WITHDRAW &&
+                            (outcome is EnrollmentOutcome.Success || outcome is EnrollmentOutcome.AlreadyWithdrawn)
+                        ) {
+                            rememberPending(step.clazzId, step.name, step.clazzType, step.from)
+                        }
+                        outcome
+                    },
+                    onUpdate = { run -> _uiState.update { it.copy(batchRun = run) } },
+                )
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                _uiState.update { s ->
+                    val run = s.batchRun
+                    s.copy(batchRun = run?.copy(finished = true, failure = error.message ?: "网络连接失败，请重试"))
+                }
+            } finally {
+                _uiState.update { it.copy(writing = false, weightRefreshing = true, message = "") }
+                loadSelected()
+                refreshTermWeight()
+            }
+        }
+    }
+
+    fun dismissBatchRun() {
+        if (_uiState.value.batchRun?.finished == false) return
+        _uiState.update { it.copy(batchRun = null) }
     }
 
     /** 「再投一次」：用记下来的 clazzType/clazzId 直接按新权重投回去。 */
