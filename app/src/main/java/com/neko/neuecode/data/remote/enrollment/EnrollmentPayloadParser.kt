@@ -36,11 +36,13 @@ internal object EnrollmentPayloadParser {
         data: JsonElement?,
         pageNumber: Int,
         pageSize: Int,
+        queryClazzType: String = "",
+        queryBatchId: String = "",
     ): EnrollmentCatalogPage {
         val obj = data?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
         val rows = obj.get("rows")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
         val courses = mutableListOf<EnrollmentCourse>()
-        rows.forEach { row -> collect(row, Inherited(), courses) }
+        rows.forEach { row -> collect(row, Inherited(), queryClazzType, queryBatchId, courses) }
         val unique = courses.distinctBy { it.clazzId }
         val declaredTotal = obj.intOrNull("total")?.takeIf { it >= 0 }
         val hasMore = declaredTotal?.let { pageNumber * pageSize < it } ?: (rows.size() >= pageSize)
@@ -102,10 +104,12 @@ internal object EnrollmentPayloadParser {
     private fun collect(
         element: JsonElement,
         inherited: Inherited,
+        queryClazzType: String,
+        queryBatchId: String,
         output: MutableList<EnrollmentCourse>,
     ) {
         when {
-            element.isJsonArray -> element.asJsonArray.forEach { collect(it, inherited, output) }
+            element.isJsonArray -> element.asJsonArray.forEach { collect(it, inherited, queryClazzType, queryBatchId, output) }
             !element.isJsonObject -> Unit
             else -> {
                 val item = element.asJsonObject
@@ -134,12 +138,19 @@ internal object EnrollmentPayloadParser {
                     "JXBID", "jxbid", "clazzId", "clazzID", "teachingClassID", "teachingClassId", "classId",
                 )
                 if (clazzId.isNotBlank()) {
+                    // 脚本 parse 列表行时 meta.clazzType / meta.batchId（也就是本次请求带的分类与批次）优先，
+                    // 行里的 teachingClassType 不一定是请求用的代码（可能是展示名），照抄会让后续按类型再查列表查不到。
+                    val rowClazzType = context.clazzType
+                    val courseClazzType = queryClazzType.ifBlank { rowClazzType }
+                    val courseClazzTypeName = context.clazzTypeName.ifBlank {
+                        if (rowClazzType.isNotBlank() && rowClazzType != courseClazzType) rowClazzType else ""
+                    }
                     val course = EnrollmentCourse(
                         clazzId = clazzId,
                         name = context.name.ifBlank { "未命名课程" },
                         teacher = context.teacher,
-                        clazzType = context.clazzType,
-                        clazzTypeName = context.clazzTypeName,
+                        clazzType = courseClazzType,
+                        clazzTypeName = courseClazzTypeName,
                         credit = context.credit,
                         bidCount = context.bidCount,
                         enrolledCount = context.enrolledCount,
@@ -148,7 +159,7 @@ internal object EnrollmentPayloadParser {
                         selected = context.selected == true,
                         hasTest = context.hasTest,
                         hasBook = context.hasBook,
-                        batchId = context.batchId,
+                        batchId = queryBatchId.ifBlank { context.batchId },
                         testClazzId = context.testClazzId,
                         secretVal = context.secretVal,
                     )
@@ -156,7 +167,7 @@ internal object EnrollmentPayloadParser {
                 }
                 item.entrySet().forEach { (key, child) ->
                     if (key != "secretVal" && key != "SECRETVAL" && key != "secretValue") {
-                        collect(child, context, output)
+                        collect(child, context, queryClazzType, queryBatchId, output)
                     }
                 }
             }

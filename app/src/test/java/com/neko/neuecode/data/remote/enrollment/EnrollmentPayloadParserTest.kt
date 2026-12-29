@@ -126,6 +126,22 @@ class EnrollmentPayloadParserTest {
     }
 
     @Test
+    fun parseCatalogPage_prefersQueriedClazzTypeOverRowDisplayName() {
+        val raw = """{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"商务智能","teachingClassType":"专业方向类","secretVal":"S1"}]}}"""
+        val page = EnrollmentPayloadParser.parseCatalogPage(
+            EnrollmentPayloadParser.envelope(raw).data,
+            pageNumber = 1,
+            pageSize = 100,
+            queryClazzType = "ZNK",
+            queryBatchId = "B7",
+        )
+        val course = page.courses.single()
+        assertEquals("ZNK", course.clazzType)
+        assertEquals("专业方向类", course.clazzTypeName)
+        assertEquals("B7", course.batchId)
+    }
+
+    @Test
     fun parseSelected_usesQueriedBatchIdWhenNodeHasNoBatch() {
         val raw = """{"data":[{"JXBID":"C3","KCM":"羽毛球","TRQZ":12,"teachingClassType":"XGKC","secretVal":"SV"}]}"""
         val list = EnrollmentPayloadParser.parseSelected(

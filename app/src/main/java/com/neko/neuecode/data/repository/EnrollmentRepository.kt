@@ -79,7 +79,13 @@ class EnrollmentRepository @Inject constructor(
             fields["campus"] = session.meta.campus
         }
         val env = postJson(session, EnrollmentEndpoint.CATALOG, EnrollmentRequestBody.Json(fields))
-        return EnrollmentPayloadParser.parseCatalogPage(env.data, pageNumber, pageSize)
+        return EnrollmentPayloadParser.parseCatalogPage(
+            data = env.data,
+            pageNumber = pageNumber,
+            pageSize = pageSize,
+            queryClazzType = clazzType.trim(),
+            queryBatchId = session.meta.batchId,
+        )
     }
 
     /** 三个已选接口串行读取并去重合并；单个接口普通失败不打断，全部失败才抛出。 */
@@ -178,11 +184,11 @@ class EnrollmentRepository @Inject constructor(
             if (!awaitSelectedState(session, course.source, course.clazzId) { it == null }) {
                 return EnrollmentOutcome.Failed("撤回旧权重后，已选列表里仍能查到这门课，未继续操作（请刷新已选核对）")
             }
-            val granted = selectAndGrantWeight(session, course.clazzType, clazzId, target)
+            val granted = selectAndGrantWeight(session, course.clazzType, clazzId, target, fallbackSecretVal = course.secretVal)
             if (granted is EnrollmentOutcome.Success) {
                 return EnrollmentOutcome.Success("权重已改：${course.name} 从 $originalWeight 点改为 $target 点")
             }
-            val rollback = selectAndGrantWeight(session, course.clazzType, clazzId, originalWeight)
+            val rollback = selectAndGrantWeight(session, course.clazzType, clazzId, originalWeight, fallbackSecretVal = course.secretVal)
             return if (rollback is EnrollmentOutcome.Success) {
                 EnrollmentOutcome.Failed("${granted.message}；已按原权重 $originalWeight 回滚")
             } else {
@@ -204,7 +210,7 @@ class EnrollmentRepository @Inject constructor(
             return EnrollmentOutcome.Failed("当前轮次不是权重模式，不能投权重")
         }
         return try {
-            val outcome = selectAndGrantWeight(session, course.clazzType, course.clazzId, target)
+            val outcome = selectAndGrantWeight(session, course.clazzType, course.clazzId, target, fallbackSecretVal = course.secretVal)
             if (outcome is EnrollmentOutcome.Success) {
                 EnrollmentOutcome.Success("已选上并投放权重 ${target} 点：${course.name}")
             } else {
@@ -330,15 +336,19 @@ class EnrollmentRepository @Inject constructor(
         clazzType: String,
         clazzId: String,
         target: Int,
+        fallbackSecretVal: String = "",
     ): EnrollmentOutcome {
         var selected = loadSelected().firstOrNull { it.clazzId == clazzId }
         if (selected == null) {
             val fresh = resolveFreshCourse(session, clazzType, clazzId)
-                ?: return EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，未提交选课")
+            val secretForAdd = fresh?.secretVal?.takeIf { it.isNotBlank() } ?: fallbackSecretVal.trim()
+            if (secretForAdd.isBlank()) {
+                return EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，也没有可用的会话参数，未提交选课")
+            }
             val addFields = linkedMapOf(
-                "clazzType" to fresh.clazzType,
+                "clazzType" to (fresh?.clazzType?.takeIf { it.isNotBlank() } ?: clazzType),
                 "clazzId" to clazzId,
-                "secretVal" to fresh.secretVal,
+                "secretVal" to secretForAdd,
             )
             val addOutcome = retryTransient {
                 postAction(session, EnrollmentEndpoint.ADD, EnrollmentAction.SELECT, addFields)
@@ -351,12 +361,17 @@ class EnrollmentRepository @Inject constructor(
                 ?: return EnrollmentOutcome.Failed("选课请求已提交，但已选列表里还没出现这门课，请到官网核对后再投权重")
         }
         val fresh2 = resolveFreshCourse(session, selected.clazzType.ifBlank { clazzType }, clazzId)
-            ?: return EnrollmentOutcome.Failed("课程已在已选里，但刷新缓存后没在课程列表里找到它，权重未投")
+        val clazzTypeForWeight = fresh2?.clazzType?.takeIf { it.isNotBlank() }
+            ?: selected.clazzType.ifBlank { clazzType }
+        val secretForWeight = fresh2?.secretVal?.takeIf { it.isNotBlank() } ?: selected.secretVal
+        if (secretForWeight.isBlank() || clazzTypeForWeight.isBlank()) {
+            return EnrollmentOutcome.Failed("课程已在已选里，但拿不到它当前的会话参数，权重未投")
+        }
         val fields = linkedMapOf(
-            "clazzType" to fresh2.clazzType,
+            "clazzType" to clazzTypeForWeight,
             "clazzId" to clazzId,
-            "secretVal" to fresh2.secretVal,
-            "testClazzId" to fresh2.testClazzId,
+            "secretVal" to secretForWeight,
+            "testClazzId" to (fresh2?.testClazzId ?: selected.testClazzId),
             "weight" to target.toString(),
         )
         val outcome = retryTransient {

@@ -120,9 +120,17 @@ class EnrollmentRepositoryTest {
                 bodies += request.body.readUtf8()
                 return when {
                     path == "/xsxk/elective/refresh" -> json("""{"code":200,"msg":"ok"}""")
-                    path == "/xsxk/elective/clazz/list" -> json(
-                        """{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"电影鉴赏","SKJS":"张三","teachingClassType":"XGKC","QZXKRS":3,"KRL":50,"secretVal":"S-FRESH"}]}}""",
-                    )
+                    path == "/xsxk/elective/clazz/list" -> {
+                        // 只有用请求码 ZNK 查才返回这门课；行里的 teachingClassType 是展示名（真实官网的坑）
+                        val body = bodies.last()
+                        if (body.contains("\"teachingClassType\":\"ZNK\"")) {
+                            json(
+                                """{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"电影鉴赏","SKJS":"张三","teachingClassType":"专业方向类","QZXKRS":3,"KRL":50,"secretVal":"S-FRESH"}]}}""",
+                            )
+                        } else {
+                            json("""{"code":200,"data":{"total":0,"rows":[]}}""")
+                        }
+                    }
                     path == "/xsxk/elective/clazz/add" -> {
                         selected = true
                         json("""{"code":200,"msg":"已进入选课队列"}""")
@@ -134,7 +142,7 @@ class EnrollmentRepositoryTest {
                     path == "/xsxk/volunteer/select" -> json("""{"code":200,"data":[]}""")
                     path == "/xsxk/volunteer/xgxk/select" || path == "/xsxk/elective/select" ->
                         if (selected) json(
-                            """{"code":200,"data":[{"JXBID":"C1","KCM":"电影鉴赏","teachingClassType":"XGKC","TRQZ":$weight,"secretVal":"S-SEL","electiveBatchCode":"B1"}]}""",
+                            """{"code":200,"data":[{"JXBID":"C1","KCM":"电影鉴赏","teachingClassType":"ZNK","TRQZ":$weight,"secretVal":"S-SEL","electiveBatchCode":"B1"}]}""",
                         ) else json("""{"code":200,"data":[]}""")
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -318,7 +326,8 @@ class EnrollmentRepositoryTest {
             val course = com.neko.neuecode.domain.enrollment.EnrollmentCourse(
                 clazzId = "C1",
                 name = "电影鉴赏",
-                clazzType = "XGKC",
+                clazzType = "ZNK",
+                clazzTypeName = "专业方向类",
                 secretVal = "S-CATALOG",
             )
             val outcome = fx.repository.addWithWeight(course, 17)
@@ -326,8 +335,8 @@ class EnrollmentRepositoryTest {
             val addIndex = fx.paths.indexOf("/xsxk/elective/clazz/add")
             val addWeightIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
             assertTrue(addIndex in 1 until addWeightIndex)
-            // 选课请求先 refresh + 列表刷新拿 fresh secretVal，且只带三个表单字段
-            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S-FRESH", fx.bodies[addIndex])
+            // 选课请求先 refresh + 用请求码 ZNK 查列表拿 fresh secretVal，且只带三个表单字段
+            assertEquals("clazzType=ZNK&clazzId=C1&secretVal=S-FRESH", fx.bodies[addIndex])
             // add 之后先轮询已选确认出现，再 weightAdd
             val selectedBetween = (addIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/volunteer/xgxk/select" }
             assertTrue(selectedBetween)
