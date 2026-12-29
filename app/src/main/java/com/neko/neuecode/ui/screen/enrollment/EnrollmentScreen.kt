@@ -182,32 +182,33 @@ fun EnrollmentScreen(
                             openPortal()
                         },
                     )
-                    return@Column
-                }
-                SessionHeader(state = state, onOpenPortal = openPortal, onSelectBatch = { batch -> openPortalForBatch(batch.code) })
-                if (state.message.isNotBlank()) {
-                    InfoBanner(
-                        icon = if (state.outsideWindow) Icons.Outlined.Schedule else Icons.Outlined.Info,
-                        message = state.message,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                    )
-                }
-                if (state.session != null) {
-                    TabRow(selectedTabIndex = state.tab.ordinal) {
-                        EnrollmentTab.entries.forEach { tab ->
-                            Tab(
-                                selected = state.tab == tab,
-                                onClick = { viewModel.selectTab(tab) },
-                                text = { Text(tab.label) },
-                            )
-                        }
-                    }
-                    when (state.tab) {
-                        EnrollmentTab.COURSES -> CoursesTab(state, viewModel, onOpenPortal = openPortal)
-                        EnrollmentTab.SELECTED -> SelectedTab(state, viewModel, onOpenPortal = openPortal)
-                    }
                 } else {
-                    Spacer(Modifier.height(4.dp))
+                    // 不能在 Column（inline）里 return@Column：Compose 1.5.10 会在首帧 SlotTable 越界闪退。
+                    SessionHeader(state = state, onOpenPortal = openPortal, onSelectBatch = { batch -> openPortalForBatch(batch.code) })
+                    if (state.message.isNotBlank()) {
+                        InfoBanner(
+                            icon = if (state.outsideWindow) Icons.Outlined.Schedule else Icons.Outlined.Info,
+                            message = state.message,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (state.session != null) {
+                        TabRow(selectedTabIndex = state.tab.ordinal) {
+                            EnrollmentTab.entries.forEach { tab ->
+                                Tab(
+                                    selected = state.tab == tab,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    text = { Text(tab.label) },
+                                )
+                            }
+                        }
+                        when (state.tab) {
+                            EnrollmentTab.COURSES -> CoursesTab(state, viewModel, onOpenPortal = openPortal)
+                            EnrollmentTab.SELECTED -> SelectedTab(state, viewModel, onOpenPortal = openPortal)
+                        }
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                    }
                 }
             }
         }
