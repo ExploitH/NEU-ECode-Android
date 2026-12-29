@@ -90,6 +90,8 @@ class EnrollmentRepository @Inject constructor(
         val session = requireSession()
         val merged = linkedMapOf<String, EnrollmentSelectedCourse>()
         var successes = 0
+        var sessionFailure: EnrollmentSessionExpiredException? = null
+        var notOpenFailure: EnrollmentNotOpenException? = null
         var lastFailure: Throwable? = null
         for (source in EnrollmentSelectedSource.entries) {
             try {
@@ -101,14 +103,20 @@ class EnrollmentRepository @Inject constructor(
                 }
                 successes++
             } catch (error: EnrollmentSessionExpiredException) {
-                throw error
+                // 只有一个来源返回「像掉线」的信号时先记下来：另两个来源正常就按局部失败处理，
+                // 不至于因为一个分类的跳转把整个会话判死、触发自动刷新死循环。
+                sessionFailure = error
             } catch (error: EnrollmentNotOpenException) {
-                throw error
+                notOpenFailure = error
             } catch (error: Exception) {
                 lastFailure = error
             }
         }
-        if (successes == 0 && lastFailure != null) throw lastFailure
+        if (successes == 0) {
+            sessionFailure?.let { throw it }
+            notOpenFailure?.let { throw it }
+            if (lastFailure != null) throw lastFailure
+        }
         return merged.values.toList()
     }
 

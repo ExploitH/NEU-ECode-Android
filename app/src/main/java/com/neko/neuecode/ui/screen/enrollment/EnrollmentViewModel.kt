@@ -88,6 +88,7 @@ class EnrollmentViewModel @Inject constructor(
     /** 会话失效时暂存的「刷新完再试一次」动作（读、写分开，避免重复弹窗）。 */
     private var pendingReadRetry: (() -> Unit)? = null
     private var pendingWriteRetry: (() -> Unit)? = null
+    private var lastAutoRefreshAt = 0L
 
     fun onScreenStarted() {
         if (started) return
@@ -101,6 +102,7 @@ class EnrollmentViewModel @Inject constructor(
     fun onPortalReturned(ok: Boolean) {
         val meta = repository.meta()
         if (!ok || meta == null) return
+        lastAutoRefreshAt = 0L
         applySession(meta)
         _uiState.update { it.copy(message = "", outcome = null) }
         loadCatalog(reset = true)
@@ -232,7 +234,9 @@ class EnrollmentViewModel @Inject constructor(
             try {
                 block()
             } catch (error: EnrollmentSessionExpiredException) {
-                triggerAuthRefresh(retry = retry, write = false)
+                if (!triggerAuthRefresh(retry = retry, write = false)) {
+                    finishSessionLost(error.message)
+                }
             } catch (error: EnrollmentNotOpenException) {
                 clearLoadingFlags()
                 _uiState.update {
@@ -276,7 +280,10 @@ class EnrollmentViewModel @Inject constructor(
             try {
                 val outcome = block()
                 if (outcome is EnrollmentOutcome.SessionExpired && !retried) {
-                    triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)
+                    if (triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)) {
+                        return@launch
+                    }
+                    finishSessionLost(outcome.message, forceOutcome = true)
                     return@launch
                 }
                 _uiState.update { it.copy(writing = false, outcome = outcome) }
@@ -288,14 +295,10 @@ class EnrollmentViewModel @Inject constructor(
                     else -> Unit
                 }
             } catch (error: EnrollmentSessionExpiredException) {
-                if (!retried) {
-                    triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)
-                } else {
-                    clearLoadingFlags()
-                    _uiState.update {
-                        it.copy(outcome = EnrollmentOutcome.SessionExpired("选课登录态已失效，请重新同步选课会话"))
-                    }
-                }
+                val scheduled = !retried && triggerAuthRefresh(
+                    retry = { runWrite(retried = true, block = block) }, write = true,
+                )
+                if (!scheduled) finishSessionLost(error.message, forceOutcome = true)
             } catch (error: EnrollmentNotOpenException) {
                 clearLoadingFlags()
                 _uiState.update {
@@ -312,12 +315,18 @@ class EnrollmentViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- 自动刷新登录态
 
-    private fun triggerAuthRefresh(retry: () -> Unit, write: Boolean) {
-        if (_uiState.value.autoRefreshing) {
+    /**
+     * 触发一次隐藏 WebView 重探，返回是否真的排了这次刷新。
+     * 冷却窗口内的再次触发直接拒绝——否则「刷新 → 重试 → 又被判失效 → 再刷新」会变成
+     * 每秒重建 WebView 的死循环，界面一直闪、点不动。
+     */
+    private fun triggerAuthRefresh(retry: () -> Unit, write: Boolean): Boolean {
+        val now = System.currentTimeMillis()
+        if (_uiState.value.autoRefreshing || now - lastAutoRefreshAt < AUTO_REFRESH_COOLDOWN_MS) {
             clearLoadingFlags()
-            _uiState.update { it.copy(message = "选课登录态可能已失效，请打开选课官网重新同步") }
-            return
+            return false
         }
+        lastAutoRefreshAt = now
         if (write) pendingWriteRetry = retry else pendingReadRetry = retry
         clearLoadingFlags()
         _uiState.update {
@@ -325,6 +334,31 @@ class EnrollmentViewModel @Inject constructor(
                 autoRefreshing = true,
                 refreshRequest = it.refreshRequest + 1,
                 message = "选课登录态可能已变化，正在尝试自动刷新…",
+            )
+        }
+        return true
+    }
+
+    /** 自动刷新也没拿到可用登录态：停手，清掉会话，让用户重新打开选课官网同步。 */
+    private fun finishSessionLost(detail: String? = null, forceOutcome: Boolean = false) {
+        val hadWrite = forceOutcome || pendingWriteRetry != null
+        pendingWriteRetry = null
+        pendingReadRetry = null
+        clearLoadingFlags()
+        repository.clearSession()
+        val reason = detail?.trim()?.takeIf { it.isNotBlank() && it.length <= 80 }
+        val text = if (reason != null) {
+            "选课登录态已失效（$reason），请打开选课官网重新同步。"
+        } else {
+            "选课登录态已失效，请打开选课官网重新同步。"
+        }
+        _uiState.update {
+            it.copy(
+                session = null,
+                autoRefreshing = false,
+                outsideWindow = false,
+                message = text,
+                outcome = if (hadWrite) EnrollmentOutcome.SessionExpired(text) else it.outcome,
             )
         }
     }
@@ -399,4 +433,7 @@ class EnrollmentViewModel @Inject constructor(
         }
     }
 
+    companion object {
+        private const val AUTO_REFRESH_COOLDOWN_MS = 20_000L
+    }
 }
