@@ -217,7 +217,7 @@ private fun SessionHeader(state: EnrollmentUiState, onOpenPortal: () -> Unit) {
                     if (session.mode == EnrollmentBatchMode.WEIGHT || session.remainingWeight != null) {
                         add(
                             if (session.remainingWeight != null) "剩余权重 ${session.remainingWeight}"
-                            else "剩余权重未知",
+                            else "剩余权重 —",
                         )
                     }
                     if (session.mode == EnrollmentBatchMode.UNKNOWN && session.batchId.isNotBlank()) {
@@ -276,7 +276,44 @@ private fun CoursesTab(
     val mode = state.session?.mode ?: EnrollmentBatchMode.UNKNOWN
     var confirmCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
     var weightCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
+    var pendingDialog by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
+        state.pendingReadd?.let { pending ->
+            val stillSelected = state.selectedLoaded && state.selected.any { it.clazzId == pending.clazzId }
+            if (!stillSelected) {
+                Panel(
+                    Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "上次撤回：${pending.name}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "原权重 ${pending.weight} 点 · 一点按钮就投回去",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { pendingDialog = true }) { Text("再投一次") }
+                        IconButton(onClick = viewModel::dismissPendingReadd) {
+                            Icon(Icons.Outlined.Close, contentDescription = "忽略")
+                        }
+                    }
+                }
+            }
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -295,7 +332,7 @@ private fun CoursesTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
-            placeholder = { Text("筛选已加载课程：课程名 / 教师 / 班号") },
+            placeholder = { Text("搜索课程：课程名 / 教师 / 班号") },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
             trailingIcon = if (state.search.isNotEmpty()) {
                 {
@@ -316,9 +353,12 @@ private fun CoursesTab(
         ) {
             Text(
                 if (state.search.isBlank()) {
-                    "${state.courses.size} 门" + (if (state.hasMore) " · 还有更多" else "")
+                    "已加载 ${state.courses.size} 门" +
+                        (state.total?.takeIf { it > state.courses.size }?.let { " / 共 $it 门" } ?: "") +
+                        (if (state.hasMore) " · 还有更多" else "")
                 } else {
-                    "匹配 ${state.visibleCourses.size} / ${state.courses.size} 门"
+                    "匹配 ${state.visibleCourses.size} / 已加载 ${state.courses.size} 门" +
+                        (if (state.hasMore) " · 还有更多未加载" else "")
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -365,22 +405,18 @@ private fun CoursesTab(
                 ) {
                     val selectedIds = state.selected.map { it.clazzId }.toSet()
                     items(state.visibleCourses, key = { it.clazzId }) { course ->
-                        // 「已选」以已选接口为准；已选还没读到时才退回官网行上的 SFYX 标记。
-                        val inSelectedList = when {
-                            state.selectedLoaded -> course.clazzId in selectedIds
-                            else -> course.selected
-                        }
                         CourseCard(
                             course = course,
                             mode = mode,
                             busy = state.busy,
-                            inSelectedList = inSelectedList,
+                            selectedKnown = state.selectedLoaded,
+                            inSelectedList = if (state.selectedLoaded) course.clazzId in selectedIds else course.selected,
                             onSelect = { confirmCourse = course },
                             onGrantWeight = { weightCourse = course },
                             onOpenPortal = onOpenPortal,
                         )
                     }
-                    if (state.hasMore && state.search.isBlank()) {
+                    if (state.hasMore) {
                         item {
                             Box(
                                 modifier = Modifier
@@ -417,6 +453,25 @@ private fun CoursesTab(
             },
             onDismiss = { if (!state.writing) weightCourse = null },
         )
+    }
+    state.pendingReadd?.let { pending ->
+        if (pendingDialog) {
+            WeightDialog(
+                title = "再投一次",
+                name = pending.name,
+                clazzId = pending.clazzId,
+                currentWeight = null,
+                initialWeight = pending.weight,
+                hint = "按记下来的参数直接把课投回去（weightAdd 自己会把课选上），并回读已选确认。",
+                budget = state.budget,
+                busy = state.writing,
+                onConfirm = { target ->
+                    pendingDialog = false
+                    viewModel.grantPendingReadd(target)
+                },
+                onDismiss = { if (!state.writing) pendingDialog = false },
+            )
+        }
     }
     confirmCourse?.let { course ->
         AlertDialog(
@@ -458,6 +513,7 @@ private fun CourseCard(
     course: EnrollmentCourse,
     mode: EnrollmentBatchMode,
     busy: Boolean,
+    selectedKnown: Boolean,
     inSelectedList: Boolean,
     onSelect: () -> Unit,
     onGrantWeight: () -> Unit,
@@ -506,6 +562,23 @@ private fun CourseCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (course.times.isNotEmpty() || course.conflict) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (course.times.isNotEmpty()) {
+                        Text(
+                            course.times.joinToString("；") { it.label } +
+                                (if (course.conflict && course.conflictDesc.isNotBlank()) " · ${course.conflictDesc}" else ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (course.conflict) Tag("时间冲突", emphasized = true)
+                }
+            }
             if (inSelectedList || course.hasTest || course.hasBook) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (inSelectedList) Tag("已选", emphasized = true)
@@ -530,6 +603,13 @@ private fun CourseCard(
                             "已在已选里",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    mode == EnrollmentBatchMode.WEIGHT && !selectedKnown -> {
+                        Text(
+                            "正在读取已选状态…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     mode == EnrollmentBatchMode.WEIGHT && !inSelectedList -> {
@@ -765,9 +845,30 @@ private fun SelectedCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    else -> {
+                    course.batchId.isNotBlank() && course.batchId != session.batchId -> {
+                        Text(
+                            "不在当前轮次，不可调",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    course.secretVal.isBlank() || course.clazzType.isBlank() -> {
                         Text(
                             "官网未返回可调权参数",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    course.weight == null -> {
+                        Text(
+                            "官网未返回权重数值",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            "当前状态不可调权",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -787,10 +888,11 @@ private fun WeightDialog(
     hint: String,
     budget: EnrollmentWeightBudget,
     busy: Boolean,
+    initialWeight: Int? = null,
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember(clazzId) { mutableStateOf(currentWeight?.toString() ?: "") }
+    var text by remember(clazzId) { mutableStateOf((currentWeight ?: initialWeight)?.toString() ?: "") }
     val target = text.toIntOrNull()
     val error = when {
         target == null -> if (text.isBlank()) "请输入目标权重" else "请输入整数"
@@ -816,6 +918,24 @@ private fun WeightDialog(
                     isError = error != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val maxForThis = budget.allocatable?.let {
+                        it - (budget.assigned - (currentWeight ?: 0))
+                    }
+                    if (maxForThis != null && maxForThis >= EnrollmentWeightBudget.MIN_COURSE_WEIGHT) {
+                        TextButton(onClick = {
+                            text = maxForThis.coerceAtMost(EnrollmentWeightBudget.MAX_COURSE_WEIGHT).toString()
+                        }) { Text("填满 $maxForThis") }
+                    }
+                    TextButton(onClick = {
+                        val next = (target ?: currentWeight ?: 0) + 5
+                        text = next.coerceAtMost(EnrollmentWeightBudget.MAX_COURSE_WEIGHT).toString()
+                    }) { Text("+5") }
+                    TextButton(onClick = {
+                        val next = (target ?: currentWeight ?: EnrollmentWeightBudget.MIN_COURSE_WEIGHT) - 5
+                        text = next.coerceAtLeast(0).toString()
+                    }) { Text("−5") }
+                }
                 if (error != null) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }

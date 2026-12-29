@@ -28,6 +28,7 @@ internal object EnrollmentPayloadParser {
             ?.toDoubleOrNull()
             ?.toInt()
         val message = root.string("msg").ifBlank { root.string("message") }
+            .let { if (it.trim().equals("null", true) || it.trim().equals("undefined", true)) "" else it }
         val data = root.get("data")?.takeIf { !it.isJsonNull }
         return EnrollmentEnvelope(code, message, data)
     }
@@ -99,6 +100,9 @@ internal object EnrollmentPayloadParser {
         val batchId: String = "",
         val testClazzId: String = "",
         val secretVal: String = "",
+        val times: List<com.neko.neuecode.domain.enrollment.EnrollmentTime> = emptyList(),
+        val conflict: Boolean = false,
+        val conflictDesc: String = "",
     )
 
     private fun collect(
@@ -115,8 +119,9 @@ internal object EnrollmentPayloadParser {
                 val item = element.asJsonObject
                 val context = inherited.copy(
                     name = item.firstString("KCM", "courseName", "kcName", "course_name").ifBlank { inherited.name },
-                    teacher = item.firstString("SKJS", "teacherName", "JSXM", "jsxm", "teacher", "instructorName")
-                        .ifBlank { inherited.teacher },
+                    teacher = dedupeTeachers(
+                        item.firstString("SKJS", "teacherName", "JSXM", "jsxm", "teacher", "instructorName"),
+                    ).ifBlank { inherited.teacher },
                     clazzType = item.firstString("teachingClassType", "clazzType", "courseType")
                         .ifBlank { inherited.clazzType },
                     clazzTypeName = item.firstString("teachingClassTypeName", "clazzTypeName", "KCLB")
@@ -133,6 +138,9 @@ internal object EnrollmentPayloadParser {
                         .ifBlank { inherited.batchId },
                     testClazzId = item.firstString("testTeachingClassID", "testClazzId").ifBlank { inherited.testClazzId },
                     secretVal = item.firstString("secretVal", "SECRETVAL", "secretValue").ifBlank { inherited.secretVal },
+                    times = parseTimes(item).ifEmpty { inherited.times },
+                    conflict = (item.firstFlagOrNull("SFCT") == true) || inherited.conflict,
+                    conflictDesc = item.firstString("conflictDesc").ifBlank { inherited.conflictDesc },
                 )
                 val clazzId = item.firstString(
                     "JXBID", "jxbid", "clazzId", "clazzID", "teachingClassID", "teachingClassId", "classId",
@@ -162,6 +170,9 @@ internal object EnrollmentPayloadParser {
                         batchId = queryBatchId.ifBlank { context.batchId },
                         testClazzId = context.testClazzId,
                         secretVal = context.secretVal,
+                        times = context.times,
+                        conflict = context.conflict,
+                        conflictDesc = context.conflictDesc,
                     )
                     output += course
                 }
@@ -201,8 +212,9 @@ internal object EnrollmentPayloadParser {
                 val item = element.asJsonObject
                 val context = inherited.copy(
                     name = item.firstString("KCM", "courseName", "kcName", "course_name").ifBlank { inherited.name },
-                    teacher = item.firstString("SKJS", "teacherName", "JSXM", "jsxm", "teacher", "instructorName")
-                        .ifBlank { inherited.teacher },
+                    teacher = dedupeTeachers(
+                        item.firstString("SKJS", "teacherName", "JSXM", "jsxm", "teacher", "instructorName"),
+                    ).ifBlank { inherited.teacher },
                     clazzType = item.firstString("teachingClassType", "clazzType", "courseType")
                         .ifBlank { inherited.clazzType },
                     clazzTypeName = item.firstString("teachingClassTypeName", "clazzTypeName", "KCLB")
@@ -274,4 +286,24 @@ internal object EnrollmentPayloadParser {
         }
 
     private fun JsonObject.firstFlag(vararg names: String): Boolean = firstFlagOrNull(*names) == true
+    /** 官网 SKJS 偶尔重复同一老师（如「陈震宇,陈震宇」），去重后用顿号连接。 */
+    internal fun dedupeTeachers(raw: String): String {
+        val parts = raw.split(',', '，', '、', ';', '；').map { it.trim() }.filter { it.isNotBlank() }
+        return parts.distinct().joinToString("、")
+    }
+
+    /** 解析上课时间数组 SKSJ（SKZCMC/SKXQ/KSJC/JSJC）。 */
+    private fun parseTimes(item: JsonObject): List<com.neko.neuecode.domain.enrollment.EnrollmentTime> {
+        val arr = item.get("SKSJ")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            com.neko.neuecode.domain.enrollment.EnrollmentTime(
+                weeks = obj.string("SKZCMC").ifBlank { obj.string("ZCMC") }.trim(),
+                weekday = obj.firstIntOrNull("SKXQ") ?: 0,
+                start = obj.firstIntOrNull("KSJC") ?: 0,
+                end = obj.firstIntOrNull("JSJC") ?: 0,
+            )
+        }
+    }
+
 }

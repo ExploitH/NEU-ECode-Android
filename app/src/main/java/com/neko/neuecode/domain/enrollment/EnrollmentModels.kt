@@ -59,9 +59,39 @@ data class EnrollmentSessionMeta(
     val classTypes: List<EnrollmentClassType> = emptyList(),
     /** 官网选课页剩余权重（termWeight）；未知为 null。 */
     val remainingWeight: Int? = null,
+    /** 官网 searchString 映射：clazzType → 该分类支持的服务端筛选字段（含 KEY 才支持关键词搜索）。 */
+    val searchFields: Map<String, List<String>> = emptyMap(),
 ) {
     val displayName: String get() = batchName.ifBlank { "当前选课轮次" }
     val modeLabel: String get() = typeName.ifBlank { mode.label }
+}
+
+/** 撤回/被退选后记下来的一句「再投一次」提示：clazzType + clazzId + 原来投的权重。 */
+data class EnrollmentPendingReadd(
+    val clazzId: String,
+    val name: String,
+    val clazzType: String,
+    val weight: Int,
+)
+
+/** 上课时间（官网 SKSJ 数组的一项）。 */
+data class EnrollmentTime(
+    val weeks: String = "",
+    val weekday: Int = 0,
+    val start: Int = 0,
+    val end: Int = 0,
+) {
+    val label: String
+        get() {
+            val day = WEEKDAYS.getOrNull(weekday - 1)?.let { "周$it" }.orEmpty()
+            val block = if (start > 0) "${start}-${end}节" else ""
+            val week = weeks.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+            return listOf(day, block).filter { it.isNotBlank() }.joinToString(" ") + week
+        }
+
+    companion object {
+        private val WEEKDAYS = listOf("一", "二", "三", "四", "五", "六", "日")
+    }
 }
 
 /** 课程列表中的教学班。secretVal 只留在内存，不写日志、不落盘（toString 已剔除）。 */
@@ -86,6 +116,9 @@ data class EnrollmentCourse(
     val batchId: String = "",
     val testClazzId: String = "",
     val secretVal: String = "",
+    val times: List<EnrollmentTime> = emptyList(),
+    val conflict: Boolean = false,
+    val conflictDesc: String = "",
 ) {
     val typeLabel: String get() = clazzTypeName.ifBlank { EnrollmentClassTypes.nameFor(clazzType) }
 

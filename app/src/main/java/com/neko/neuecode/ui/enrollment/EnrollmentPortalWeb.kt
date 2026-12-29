@@ -150,6 +150,14 @@ internal object EnrollmentPortalWeb {
               Number.isFinite(weightNum) && weightNum >= 0) ? Math.floor(weightNum) : null;
             // 与脚本 isExplicitlyLoggedOut 一致：loginVue 明确 isLogined === false 就是已退出；
             // sessionStorage 里残留的旧 currentBatch（storedBatch）不能算已登录。
+            const searchStringMap = grab?.searchParam?.searchString || {};
+            const searchFields = {};
+            try {
+              Object.keys(searchStringMap || {}).forEach((key) => {
+                const list = text(searchStringMap[key]).split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+                if (list.length) searchFields[text(key).toUpperCase()] = list;
+              });
+            } catch (_) {}
             const explicitlyLoggedOut = Boolean(profile && profile.isLogined === false) ||
               Boolean(window.loginVue && window.loginVue.isLogined === false);
             const loggedIn = Boolean(token && batchId) && !explicitlyLoggedOut;
@@ -164,7 +172,8 @@ internal object EnrollmentPortalWeb {
               classTypes,
               remainingWeight,
               loggedIn,
-              loggedOut: explicitlyLoggedOut
+              loggedOut: explicitlyLoggedOut,
+              searchFields
             });
           } catch (e) {
             return JSON.stringify({ ok: false, error: true });

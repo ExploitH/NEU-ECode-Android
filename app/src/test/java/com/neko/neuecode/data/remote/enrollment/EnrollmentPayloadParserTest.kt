@@ -175,4 +175,28 @@ class EnrollmentPayloadParserTest {
         assertEquals(10, merged.weight)
         assertEquals("SV", merged.secretVal)
     }
+
+    @Test
+    fun dedupeTeachers_removesRepeatedNames() {
+        assertEquals("陈震宇", EnrollmentPayloadParser.dedupeTeachers("陈震宇,陈震宇"))
+        assertEquals("张三、李四", EnrollmentPayloadParser.dedupeTeachers("张三,李四,张三"))
+    }
+
+    @Test
+    fun parseCatalogPage_readsTimesAndConflictFlag() {
+        val raw = """{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"课","SKJS":"陈震宇,陈震宇","SFCT":"1","conflictDesc":"与已选冲突","SKSJ":[{"SKZCMC":"1-16周","SKXQ":1,"KSJC":3,"JSJC":4},{"SKZCMC":"1-16周","SKXQ":3,"KSJC":1,"JSJC":2}]}]}}"""
+        val page = EnrollmentPayloadParser.parseCatalogPage(EnrollmentPayloadParser.envelope(raw).data, 1, 100)
+        val course = page.courses.single()
+        assertEquals("陈震宇", course.teacher)
+        assertEquals(2, course.times.size)
+        assertTrue(course.conflict)
+        assertEquals("与已选冲突", course.conflictDesc)
+        assertEquals("周一 3-4节 1-16周", course.times[0].label)
+    }
+
+    @Test
+    fun envelope_treatsLiteralNullMessageAsBlank() {
+        val env = EnrollmentPayloadParser.envelope("""{"code":500,"msg":"null"}""")
+        assertEquals("", env.message)
+    }
 }

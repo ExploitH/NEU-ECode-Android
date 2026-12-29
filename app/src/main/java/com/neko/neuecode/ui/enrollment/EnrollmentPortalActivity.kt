@@ -156,8 +156,9 @@ class EnrollmentPortalActivity : ComponentActivity() {
                 } else {
                     "请进入当前选课轮次并打开课程列表"
                 }
-                EnrollmentPortalWeb.EXTRACTION_DELAYS_MS.forEach { delayMs ->
-                    safeView.postDelayed({ extractSession(safeView) }, delayMs)
+                EnrollmentPortalWeb.EXTRACTION_DELAYS_MS.forEachIndexed { index, delayMs ->
+                    val isLast = index == EnrollmentPortalWeb.EXTRACTION_DELAYS_MS.lastIndex
+                    safeView.postDelayed({ extractSession(safeView, isLast) }, delayMs)
                 }
             }
         }
@@ -212,7 +213,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
         }
     }
 
-    private fun extractSession(view: WebView) {
+    private fun extractSession(view: WebView, isLast: Boolean = true) {
         if (isCompleting || view.url?.let(Uri::parse)?.host != EnrollmentPortalWeb.JWXK_HOST) return
         view.evaluateJavascript(EnrollmentPortalWeb.EXTRACT_SESSION_JS) { raw ->
             val snapshot = EnrollmentPortalSessionDecoder.decode(raw)
@@ -220,7 +221,12 @@ class EnrollmentPortalActivity : ComponentActivity() {
                 snapshot == null -> {
                     statusText = "已到选课页面，但没有检测到登录态；点右上角刷新重新加载"
                 }
-                snapshot.hasSession -> complete(snapshot)
+                // 会话已拿到但 termWeight 还没出来：等后面几次延迟再取，最后一次再没有也照常完成。
+                snapshot.hasSession -> if (snapshot.remainingWeight == null && !isLast) {
+                    statusText = "正在读取剩余权重…"
+                } else {
+                    complete(snapshot)
+                }
                 snapshot.tokenPresent -> {
                     statusText = "已登录，但还没进入选课轮次；请在页面里打开当前轮次"
                 }

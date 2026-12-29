@@ -46,6 +46,7 @@ object EnrollmentPortalSessionDecoder {
                 remainingWeight = root.intOrNull("remainingWeight"),
                 loggedIn = loggedIn,
                 loggedOut = loggedOut,
+                searchFields = root.searchFields(),
             )
         }.getOrNull()
     }
@@ -61,4 +62,18 @@ object EnrollmentPortalSessionDecoder {
 
     private fun JsonObject.array(name: String): JsonArray =
         get(name)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+
+    /** {"TJKC":["SFCT","KCXZ",...],"XGKC":["KKDW","KEY",...]} */
+    private fun JsonObject.searchFields(): Map<String, List<String>> {
+        val map = get("searchFields")?.takeIf { it.isJsonObject }?.asJsonObject ?: return emptyMap()
+        val out = linkedMapOf<String, List<String>>()
+        map.entrySet().forEach { (key, value) ->
+            val code = key.trim().uppercase()
+            val list = value.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { el ->
+                el.takeIf { it.isJsonPrimitive }?.asString?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+            if (code.isNotBlank() && list.isNotEmpty()) out[code] = list
+        }
+        return out
+    }
 }

@@ -45,6 +45,7 @@ class EnrollmentRepositoryTest {
         weightedAfterAdd: Boolean = false,
         withdrawnAfterDel: Boolean = false,
         failGeneralSelected: Boolean = false,
+        searchFields: Map<String, List<String>> = emptyMap(),
         extra: ((String) -> MockResponse?)? = null,
     ): Fixture {
         val server = MockWebServer()
@@ -99,6 +100,7 @@ class EnrollmentRepositoryTest {
                     campus = "1",
                     classTypes = emptyList(),
                     remainingWeight = 20,
+                    searchFields = searchFields,
                 ),
             ),
         )
@@ -109,7 +111,7 @@ class EnrollmentRepositoryTest {
     }
 
     /** 模拟「课程还没选上 → clazz/add → 已选出现 → weightAdd → TRQZ 变目标值」的官网状态。 */
-    private fun grantFixture(): Fixture {
+    private fun grantFixture(extra: ((String) -> MockResponse?)? = null): Fixture {
         val server = MockWebServer()
         var selected = false
         var weight = 0
@@ -118,6 +120,7 @@ class EnrollmentRepositoryTest {
                 val path = request.path.orEmpty()
                 paths += path
                 bodies += request.body.readUtf8()
+                extra?.invoke(path)?.let { return it }
                 return when {
                     path == "/xsxk/elective/refresh" -> json("""{"code":200,"msg":"ok"}""")
                     path == "/xsxk/elective/clazz/list" -> {
@@ -367,6 +370,38 @@ class EnrollmentRepositoryTest {
             assertTrue(delIndex > 0)
             assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies[delIndex])
             assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > delIndex)
+        }
+    }
+
+    @Test
+    fun loadCatalog_sendsKeyKeywordOnlyWhenTypeSupportsIt() = runBlocking {
+        fixture(searchFields = mapOf("XGKC" to listOf("KKDW", "KEY"))).use { fx ->
+            assertTrue(fx.repository.keywordSupported("XGKC"))
+            assertFalse(fx.repository.keywordSupported("TJKC"))
+            fx.repository.loadCatalog("XGKC", 1, keyword = "管理")
+            assertTrue(fx.bodies.last().contains("\"KEY\":\"管理\""))
+            fx.repository.loadCatalog("TJKC", 1, keyword = "管理")
+            assertFalse(fx.bodies.last().contains("KEY"))
+        }
+    }
+
+    @Test
+    fun addWithWeight_on301_resendsWithIsConfirm() = runBlocking {
+        var addCount = 0
+        grantFixture(extra = { path ->
+            if (path == "/xsxk/elective/neu/clazz/weightAdd") {
+                addCount++
+                if (addCount == 1) json("""{"code":301,"msg":"请确认"}""") else null
+            } else null
+        }).use { fx ->
+            val outcome = fx.repository.addWithWeight(
+                com.neko.neuecode.domain.enrollment.EnrollmentCourse(clazzId = "C1", name = "电影鉴赏", clazzType = "ZNK"),
+                17,
+            )
+            assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
+            assertEquals(2, addCount)
+            val last = fx.bodies[fx.paths.lastIndexOf("/xsxk/elective/neu/clazz/weightAdd")]
+            assertTrue(last.contains("isConfirm=1"))
         }
     }
 }

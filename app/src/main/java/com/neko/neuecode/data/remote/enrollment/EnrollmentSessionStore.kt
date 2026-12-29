@@ -28,6 +28,7 @@ data class EnrollmentPortalSnapshot(
     val loggedIn: Boolean = false,
     /** 选课页 loginVue 明确 isLogined === false（脚本 isExplicitlyLoggedOut）。 */
     val loggedOut: Boolean = false,
+    val searchFields: Map<String, List<String>> = emptyMap(),
 ) {
     val tokenPresent: Boolean get() = authorization.isNotBlank() && !loggedOut
     val batchPresent: Boolean get() = batchId.isNotBlank()
@@ -41,8 +42,9 @@ data class EnrollmentPortalSnapshot(
             mode = EnrollmentBatchMode.from(typeCode),
             typeName = typeName,
             campus = campus,
-            classTypes = classTypes.ifEmpty { EnrollmentClassTypes.fallback },
+            classTypes = classTypes,
             remainingWeight = remainingWeight,
+            searchFields = searchFields,
         ),
     )
 }

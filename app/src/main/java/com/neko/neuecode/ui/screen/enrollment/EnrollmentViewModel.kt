@@ -5,17 +5,23 @@ import androidx.lifecycle.viewModelScope
 import com.neko.neuecode.data.remote.enrollment.EnrollmentCookieStore
 import com.neko.neuecode.data.remote.enrollment.EnrollmentNotOpenException
 import com.neko.neuecode.data.remote.enrollment.EnrollmentPortalSessionDecoder
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSession
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionExpiredException
+import com.neko.neuecode.data.repository.EnrollmentRecentStore
 import com.neko.neuecode.data.repository.EnrollmentRepository
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
 import com.neko.neuecode.domain.enrollment.EnrollmentClassType
 import com.neko.neuecode.domain.enrollment.EnrollmentClassTypes
 import com.neko.neuecode.domain.enrollment.EnrollmentCourse
 import com.neko.neuecode.domain.enrollment.EnrollmentOutcome
+import com.neko.neuecode.domain.enrollment.EnrollmentPendingReadd
 import com.neko.neuecode.domain.enrollment.EnrollmentSelectedCourse
 import com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta
 import com.neko.neuecode.domain.enrollment.EnrollmentWeightBudget
 import com.neko.neuecode.ui.enrollment.EnrollmentPortalWeb
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -51,6 +57,10 @@ data class EnrollmentUiState(
     val autoRefreshing: Boolean = false,
     /** 每次自增都会触发一次隐藏 WebView 会话探测（自动刷新登录态）。 */
     val refreshRequest: Int = 0,
+    /** 当前分类服务端/本地列表总量（展示「共 N 门」用）。 */
+    val total: Int? = null,
+    /** 最近一次撤回/被退选的课：课程页顶部给「再投一次」快捷入口。 */
+    val pendingReadd: EnrollmentPendingReadd? = null,
 ) {
     val busy: Boolean
         get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing || autoRefreshing
@@ -85,12 +95,20 @@ data class EnrollmentUiState(
 class EnrollmentViewModel @Inject constructor(
     private val repository: EnrollmentRepository,
     private val cookieStore: EnrollmentCookieStore,
+    private val recentStore: EnrollmentRecentStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EnrollmentUiState())
     val uiState: StateFlow<EnrollmentUiState> = _uiState
 
     private var started = false
+    private var searchJob: Job? = null
+    private var servedKeyword: String = ""
+
+    init {
+        // 写操作/长流程的步骤进度直接显示到状态条。
+        repository.progressListener = { message -> _uiState.update { it.copy(message = message) } }
+    }
 
     /** 会话失效时暂存的「刷新完再试一次」动作（读、写分开，避免重复弹窗）。 */
     private var pendingReadRetry: (() -> Unit)? = null
@@ -100,6 +118,7 @@ class EnrollmentViewModel @Inject constructor(
     fun onScreenStarted() {
         if (started) return
         started = true
+        _uiState.update { it.copy(pendingReadd = recentStore.load()) }
         val meta = repository.meta() ?: return
         applySession(meta)
         loadCatalog(reset = true)
@@ -139,12 +158,31 @@ class EnrollmentViewModel @Inject constructor(
     }
 
     fun setSearch(value: String) {
-        _uiState.update { it.copy(search = value.take(60)) }
+        val next = value.take(60)
+        _uiState.update { it.copy(search = next) }
+        val state = _uiState.value
+        // 只有官网给这个分类列了 KEY 才走服务端搜索；否则继续本地过滤已加载的课。
+        if (state.session == null || !repository.keywordSupported(state.classType)) return
+        val keyword = next.trim()
+        if (keyword == servedKeyword) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            delay(350)
+            if (_uiState.value.search.trim() == keyword) loadCatalog(reset = true)
+        }
+    }
+
+    private fun currentKeyword(): String {
+        val state = _uiState.value
+        return if (repository.keywordSupported(state.classType)) state.search.trim() else ""
     }
 
     fun selectClassType(code: String) {
         if (code == _uiState.value.classType) return
-        _uiState.update { it.copy(classType = code, courses = emptyList(), page = 0, hasMore = false, loadedOnce = false) }
+        servedKeyword = ""
+        _uiState.update {
+            it.copy(classType = code, courses = emptyList(), page = 0, hasMore = false, loadedOnce = false, total = null)
+        }
         if (_uiState.value.session != null) loadCatalog(reset = true)
     }
 
@@ -176,13 +214,16 @@ class EnrollmentViewModel @Inject constructor(
             )
         }
         readBlock(retry = { loadCatalog(reset = true) }) {
-            val page = repository.loadCatalog(_uiState.value.classType, 1)
+            val keyword = currentKeyword()
+            val page = repository.loadCatalog(_uiState.value.classType, 1, keyword = keyword)
+            servedKeyword = keyword
             _uiState.update {
                 it.copy(
                     loadingCourses = false,
                     courses = page.courses,
                     page = page.pageNumber,
                     hasMore = page.hasMore,
+                    total = page.total,
                     loadedOnce = true,
                 )
             }
@@ -195,13 +236,14 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(loadingMore = true) }
         readBlock(retry = { loadMore() }) {
             val nextPage = _uiState.value.page + 1
-            val page = repository.loadCatalog(_uiState.value.classType, nextPage)
+            val page = repository.loadCatalog(_uiState.value.classType, nextPage, keyword = currentKeyword())
             _uiState.update { current ->
                 current.copy(
                     loadingMore = false,
                     courses = (current.courses + page.courses).distinctBy { it.clazzId },
                     page = page.pageNumber,
                     hasMore = page.hasMore,
+                    total = page.total,
                 )
             }
         }
@@ -213,7 +255,17 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(loadingSelected = true) }
         readBlock(retry = { loadSelected() }) {
             val list = repository.loadSelected()
-            _uiState.update { it.copy(loadingSelected = false, selected = list, selectedLoaded = true) }
+            _uiState.update { state ->
+                val pending = state.pendingReadd
+                val cleared = pending != null && list.any { it.clazzId == pending.clazzId }
+                if (cleared) recentStore.clear()
+                state.copy(
+                    loadingSelected = false,
+                    selected = list,
+                    selectedLoaded = true,
+                    pendingReadd = if (cleared) null else pending,
+                )
+            }
         }
     }
 
@@ -223,13 +275,16 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(refreshingCache = true, message = "正在刷新官网课程缓存…") }
         readBlock(retry = { refreshCacheAndReload() }) {
             repository.refreshCache()
-            val page = repository.loadCatalog(_uiState.value.classType, 1)
+            val keyword = currentKeyword()
+            val page = repository.loadCatalog(_uiState.value.classType, 1, keyword = keyword)
+            servedKeyword = keyword
             _uiState.update {
                 it.copy(
                     refreshingCache = false,
                     courses = page.courses,
                     page = page.pageNumber,
                     hasMore = page.hasMore,
+                    total = page.total,
                     loadedOnce = true,
                     message = "",
                 )
@@ -276,21 +331,71 @@ class EnrollmentViewModel @Inject constructor(
             _uiState.update { it.copy(outcome = EnrollmentOutcome.Failed(error)) }
             return
         }
-        runWrite(retried = false) { repository.changeWeight(course.clazzId, target) }
+        val previous = course.weight ?: 0
+        runWrite(retried = false) {
+            val outcome = repository.changeWeight(course.clazzId, target)
+            if (outcome is EnrollmentOutcome.Success) {
+                bumpRemaining(previous - target)
+            } else if (outcome is EnrollmentOutcome.Failed && outcome.message.contains("回滚也未确认")) {
+                rememberPending(course.clazzId, course.name, course.clazzType, previous)
+            }
+            outcome
+        }
     }
 
-    /** 给课程列表里「还没选上」的课投权重：先选上再投权重（撤回/退选后重新选回）。 */
+    /** 给课程列表里「还没选上」的课投权重（weightAdd 自己会把课选上）。 */
     fun grantWeight(course: EnrollmentCourse, target: Int) {
         val error = _uiState.value.budget.check(target, previousWeight = null)
         if (error != null) {
             _uiState.update { it.copy(outcome = EnrollmentOutcome.Failed(error)) }
             return
         }
-        runWrite(retried = false) { repository.addWithWeight(course, target) }
+        runWrite(retried = false) {
+            val outcome = repository.addWithWeight(course, target)
+            if (outcome is EnrollmentOutcome.Success) bumpRemaining(-target)
+            outcome
+        }
     }
 
     fun withdrawWeight(course: EnrollmentSelectedCourse) {
-        runWrite(retried = false) { repository.withdrawWeight(course.clazzId) }
+        val previous = course.weight ?: 0
+        runWrite(retried = false) {
+            val outcome = repository.withdrawWeight(course.clazzId)
+            if (outcome is EnrollmentOutcome.Success || outcome is EnrollmentOutcome.AlreadyWithdrawn) {
+                bumpRemaining(previous)
+                rememberPending(course.clazzId, course.name, course.clazzType, previous)
+            }
+            outcome
+        }
+    }
+
+    /** 「再投一次」：用记下来的 clazzType/clazzId 直接按新权重投回去。 */
+    fun grantPendingReadd(target: Int) {
+        val pending = _uiState.value.pendingReadd ?: return
+        grantWeight(
+            EnrollmentCourse(clazzId = pending.clazzId, name = pending.name, clazzType = pending.clazzType),
+            target,
+        )
+    }
+
+    fun dismissPendingReadd() {
+        recentStore.clear()
+        _uiState.update { it.copy(pendingReadd = null) }
+    }
+
+    private fun bumpRemaining(delta: Int) {
+        if (delta == 0) return
+        val session = _uiState.value.session ?: return
+        val current = session.remainingWeight ?: return
+        val next = (current + delta).coerceAtLeast(0)
+        repository.updateRemainingWeight(next)
+        _uiState.update { state -> state.copy(session = state.session?.copy(remainingWeight = next)) }
+    }
+
+    private fun rememberPending(clazzId: String, name: String, clazzType: String, weight: Int) {
+        val pending = EnrollmentPendingReadd(clazzId, name, clazzType, weight)
+        recentStore.save(pending)
+        _uiState.update { it.copy(pendingReadd = pending) }
     }
 
     private fun runWrite(retried: Boolean, block: suspend () -> EnrollmentOutcome) {
@@ -306,7 +411,7 @@ class EnrollmentViewModel @Inject constructor(
                     }
                     return@launch
                 }
-                _uiState.update { it.copy(writing = false, outcome = outcome) }
+                _uiState.update { it.copy(writing = false, outcome = outcome, message = "") }
                 when (outcome) {
                     is EnrollmentOutcome.Success,
                     is EnrollmentOutcome.AlreadyWithdrawn,
@@ -404,7 +509,7 @@ class EnrollmentViewModel @Inject constructor(
             when {
                 snapshot != null && snapshot.hasSession -> {
                     runCatching { EnrollmentPortalWeb.snapshotCookies(cookieStore) }
-                    val session = snapshot.toSession()
+                    val session = mergeProbeSession(snapshot.toSession())
                     repository.storeSession(session)
                     applySession(session.meta)
                     _uiState.update { it.copy(autoRefreshing = false, message = "", outcome = null) }
@@ -454,6 +559,26 @@ class EnrollmentViewModel @Inject constructor(
                 outcome = if (hadWrite) EnrollmentOutcome.SessionExpired(outcomeText) else it.outcome,
             )
         }
+    }
+
+    /**
+     * 隐藏探测拿到的快照缺 termWeight（页面脚本被挡）/缺菜单分类，直接用会把已知信息擦成 null；
+     * 这里用旧 meta 补齐缺失字段。
+     */
+    private fun mergeProbeSession(fresh: EnrollmentSession): EnrollmentSession {
+        val prev = _uiState.value.session ?: return fresh
+        val m = fresh.meta
+        return fresh.copy(
+            meta = m.copy(
+                remainingWeight = m.remainingWeight ?: prev.remainingWeight,
+                classTypes = m.classTypes.ifEmpty { prev.classTypes },
+                searchFields = m.searchFields.ifEmpty { prev.searchFields },
+                campus = m.campus.ifBlank { prev.campus },
+                batchName = m.batchName.ifBlank { prev.batchName },
+                typeName = m.typeName.ifBlank { prev.typeName },
+                mode = if (m.mode == EnrollmentBatchMode.UNKNOWN) prev.mode else m.mode,
+            ),
+        )
     }
 
     fun dismissOutcome() {
