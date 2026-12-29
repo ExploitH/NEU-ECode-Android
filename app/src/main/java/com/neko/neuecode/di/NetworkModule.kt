@@ -6,6 +6,9 @@ import com.neko.neuecode.data.local.cookie.PersistentCookieJar
 import com.neko.neuecode.data.remote.NeuCampusHttp
 import com.neko.neuecode.data.remote.api.PersonalApi
 import com.neko.neuecode.data.remote.ecode.ECodePayCodeApi
+import com.neko.neuecode.data.remote.enrollment.EnrollmentHttpClient
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionStore
+import com.neko.neuecode.data.repository.EnrollmentRepository
 import com.neko.neuecode.data.remote.jwxt.JwxtAcademicClient
 import com.neko.neuecode.data.remote.jwxt.JwxtCasAuthenticator
 import com.neko.neuecode.data.remote.jwxt.JwxtScheduleClient
@@ -150,6 +153,21 @@ object NetworkModule {
     @Singleton
     fun provideECodePayCodeApi(okHttpClient: OkHttpClient): ECodePayCodeApi {
         return ECodePayCodeApi(okHttpClient)
+    }
+
+    @Provides
+    @Singleton
+    fun provideEnrollmentHttpClient(okHttpClient: OkHttpClient): EnrollmentHttpClient {
+        return EnrollmentHttpClient(okHttpClient)
+    }
+
+    @Provides
+    @Singleton
+    fun provideEnrollmentRepository(
+        enrollmentHttpClient: EnrollmentHttpClient,
+        enrollmentSessionStore: EnrollmentSessionStore,
+    ): EnrollmentRepository {
+        return EnrollmentRepository(enrollmentHttpClient, enrollmentSessionStore)
     }
 
     private fun sanitizeHeaders(headers: Headers): String {

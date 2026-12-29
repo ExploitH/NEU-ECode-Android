@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Grade
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Notifications
@@ -51,6 +52,7 @@ fun PersonalScreen(
     onOpenIntranet: () -> Unit = {},
     onOpenScores: () -> Unit = {},
     onOpenExams: () -> Unit = {},
+    onOpenEnrollment: () -> Unit = {},
     onOpenNotices: () -> Unit = {},
     showNoticeBadge: Boolean = false,
 ) {
@@ -138,6 +140,8 @@ fun PersonalScreen(
             PanelRow(icon = Icons.Outlined.Event, title = "考试", onClick = onOpenExams, trailing = { Chevron() })
             PanelDivider()
             PanelRow(icon = Icons.Outlined.Grade, title = "成绩", onClick = onOpenScores, trailing = { Chevron() })
+            PanelDivider()
+            PanelRow(icon = Icons.Outlined.School, title = "选课", onClick = onOpenEnrollment, trailing = { Chevron() })
             PanelDivider()
             PanelRow(icon = Icons.Outlined.VpnLock, title = "内网连接", onClick = onOpenIntranet, trailing = { Chevron() })
         }

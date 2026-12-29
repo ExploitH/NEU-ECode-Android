@@ -14,6 +14,7 @@ object MainDestinations {
     const val INTRANET = "intranet"
     const val ECODE_WEBVIEW = "ecodeWebView"
     const val NOTICES = "notices"
+    const val ENROLLMENT = "enrollment"
     const val SCORES = "scores"
     const val EXAMS = "exams"
     const val ACADEMIC = "academic/{kind}"
@@ -55,5 +56,5 @@ object MainDestinations {
 
     fun isBottomBar(route: String): Boolean = route in bottomBar
     fun isSecondary(route: String): Boolean =
-        route in secondary || route.startsWith("academic/")
+        route in secondary || route == ENROLLMENT || route.startsWith("academic/")
 }

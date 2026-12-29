@@ -48,6 +48,14 @@
             android:hardwareAccelerated="true"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
+        <!-- Visible WebView that only syncs the JWXK enrollment session -->
+        <activity
+            android:name=".ui.enrollment.EnrollmentPortalActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme"
+            android:hardwareAccelerated="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <!-- WorkManager initialization -->
         <provider
             android:name="androidx.startup.InitializationProvider"

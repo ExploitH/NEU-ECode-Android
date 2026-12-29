@@ -1,0 +1,839 @@
+package com.neko.neuecode.ui.screen.enrollment
+
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
+import com.neko.neuecode.domain.enrollment.EnrollmentClassTypes
+import com.neko.neuecode.domain.enrollment.EnrollmentCourse
+import com.neko.neuecode.domain.enrollment.EnrollmentOutcome
+import com.neko.neuecode.domain.enrollment.EnrollmentSelectedCourse
+import com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta
+import com.neko.neuecode.domain.enrollment.EnrollmentWeightBudget
+import com.neko.neuecode.ui.components.BrandLoadingMark
+import com.neko.neuecode.ui.components.EmptyState
+import com.neko.neuecode.ui.components.InfoBanner
+import com.neko.neuecode.ui.components.Panel
+import com.neko.neuecode.ui.enrollment.EnrollmentPortalActivity
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EnrollmentScreen(
+    onBack: () -> Unit,
+    viewModel: EnrollmentViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val portalLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        viewModel.onPortalReturned(result.resultCode == Activity.RESULT_OK)
+    }
+    val openPortal: () -> Unit = {
+        portalLauncher.launch(EnrollmentPortalActivity.createIntent(context))
+    }
+
+    LaunchedEffect(Unit) { viewModel.onScreenStarted() }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("选课") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = viewModel::refreshCurrentTab,
+                            enabled = state.session != null && !state.busy,
+                        ) {
+                            if (state.busy) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Outlined.Sync, contentDescription = "刷新")
+                            }
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                SessionHeader(state = state, onOpenPortal = openPortal)
+                if (state.message.isNotBlank()) {
+                    InfoBanner(
+                        icon = if (state.outsideWindow) Icons.Outlined.Schedule else Icons.Outlined.Info,
+                        message = state.message,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
+                }
+                if (state.session != null) {
+                    TabRow(selectedTabIndex = state.tab.ordinal) {
+                        EnrollmentTab.entries.forEach { tab ->
+                            Tab(
+                                selected = state.tab == tab,
+                                onClick = { viewModel.selectTab(tab) },
+                                text = { Text(tab.label) },
+                            )
+                        }
+                    }
+                    when (state.tab) {
+                        EnrollmentTab.COURSES -> CoursesTab(state, viewModel, onOpenPortal = openPortal)
+                        EnrollmentTab.SELECTED -> SelectedTab(state, viewModel, onOpenPortal = openPortal)
+                    }
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+            EnrollmentSessionProbe(
+                request = state.refreshRequest,
+                onResult = viewModel::onProbeResult,
+            )
+        }
+        state.outcome?.let { outcome ->
+            OutcomeDialog(outcome = outcome, onDismiss = viewModel::dismissOutcome)
+        }
+    }
+}
+
+@Composable
+private fun SessionHeader(state: EnrollmentUiState, onOpenPortal: () -> Unit) {
+    val session = state.session
+    Panel(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (session == null) {
+                Text(
+                    if (state.outsideWindow) "当前没有可用的选课轮次" else "尚未同步选课会话",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "先打开选课官网完成登录并进入当前轮次；返回后这里会显示课程、已选和权重。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.autoRefreshing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("正在自动刷新登录态…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Button(
+                    onClick = onOpenPortal,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                ) { Text("打开选课官网") }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        session.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Tag(
+                        session.modeLabel,
+                        emphasized = session.mode != EnrollmentBatchMode.UNKNOWN,
+                    )
+                }
+                val facts = buildList {
+                    if (session.campus.isNotBlank()) add("校区 ${session.campus}")
+                    if (session.mode == EnrollmentBatchMode.WEIGHT || session.remainingWeight != null) {
+                        add(
+                            if (session.remainingWeight != null) "剩余权重 ${session.remainingWeight}"
+                            else "剩余权重未知",
+                        )
+                    }
+                    if (session.mode == EnrollmentBatchMode.UNKNOWN && session.batchId.isNotBlank()) {
+                        add("未识别轮次类型")
+                    }
+                }
+                if (facts.isNotEmpty()) {
+                    Text(
+                        facts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onOpenPortal) { Text("重新同步选课会话") }
+                    Spacer(Modifier.weight(1f))
+                    if (state.autoRefreshing) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Text("自动刷新中", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tag(text: String, emphasized: Boolean = false) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (emphasized) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (emphasized) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CoursesTab(
+    state: EnrollmentUiState,
+    viewModel: EnrollmentViewModel,
+    onOpenPortal: () -> Unit,
+) {
+    val types = state.classTypes.ifEmpty { EnrollmentClassTypes.fallback }
+    val mode = state.session?.mode ?: EnrollmentBatchMode.UNKNOWN
+    var confirmCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(types, key = { it.code }) { type ->
+                FilterChip(
+                    selected = type.code == state.classType,
+                    onClick = { viewModel.selectClassType(type.code) },
+                    label = { Text(type.name) },
+                )
+            }
+        }
+        OutlinedTextField(
+            value = state.search,
+            onValueChange = viewModel::setSearch,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            placeholder = { Text("筛选已加载课程：课程名 / 教师 / 班号") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            trailingIcon = if (state.search.isNotEmpty()) {
+                {
+                    IconButton(onClick = { viewModel.setSearch("") }) {
+                        Icon(Icons.Outlined.Close, contentDescription = "清空筛选")
+                    }
+                }
+            } else {
+                null
+            },
+            singleLine = true,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (state.search.isBlank()) {
+                    "${state.courses.size} 门" + (if (state.hasMore) " · 还有更多" else "")
+                } else {
+                    "匹配 ${state.visibleCourses.size} / ${state.courses.size} 门"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = viewModel::refreshCacheAndReload,
+                enabled = !state.refreshingCache && !state.loadingCourses,
+            ) {
+                Text(if (state.refreshingCache) "刷新中…" else "刷新缓存")
+            }
+        }
+        when {
+            state.loadingCourses && state.courses.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    BrandLoadingMark(caption = "正在读取课程列表")
+                }
+            }
+            state.courses.isEmpty() -> {
+                EmptyState(
+                    icon = Icons.Outlined.MenuBook,
+                    title = "还没有课程",
+                    message = if (state.loadedOnce) "这个分类下没有课程" else "点下方按钮读取当前分类的课程列表",
+                    action = {
+                        Button(
+                            onClick = { viewModel.loadCatalog(reset = true) },
+                            enabled = !state.loadingCourses,
+                        ) { Text("读取课程") }
+                    },
+                )
+            }
+            state.visibleCourses.isEmpty() -> {
+                EmptyState(
+                    icon = Icons.Outlined.SearchOff,
+                    title = "没有匹配的课程",
+                    message = "换个关键词试试",
+                )
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.visibleCourses, key = { it.clazzId }) { course ->
+                        CourseCard(
+                            course = course,
+                            mode = mode,
+                            busy = state.busy,
+                            onSelect = { confirmCourse = course },
+                            onOpenPortal = onOpenPortal,
+                        )
+                    }
+                    if (state.hasMore && state.search.isBlank()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (state.loadingMore) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                } else {
+                                    OutlinedButton(onClick = viewModel::loadMore, enabled = !state.busy) {
+                                        Text("加载更多")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    confirmCourse?.let { course ->
+        AlertDialog(
+            onDismissRequest = { if (!state.writing) confirmCourse = null },
+            title = { Text("提交选课？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(course.name, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        listOf(course.teacher, course.clazzId, course.typeLabel)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                    )
+                    Text(
+                        "会向官网发送一次选课请求。官网返回「入队」不代表选中，最终结果以官网和「已选」为准。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmCourse = null
+                        viewModel.submitSelect(course)
+                    },
+                    enabled = !state.writing,
+                ) { Text("提交") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCourse = null }, enabled = !state.writing) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CourseCard(
+    course: EnrollmentCourse,
+    mode: EnrollmentBatchMode,
+    busy: Boolean,
+    onSelect: () -> Unit,
+    onOpenPortal: () -> Unit,
+) {
+    Panel {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    course.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Tag(course.typeLabel)
+            }
+            val sub = listOf(course.teacher, course.clazzId).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val stats = buildList {
+                course.bidCount?.let { add("已投注 $it") }
+                course.enrolledCount?.let { add("已选 $it") }
+                course.capacity?.let { add("容量 $it") }
+                course.weight?.takeIf { it > 0 }?.let { add("已投权重 $it") }
+            }
+            if (stats.isNotEmpty()) {
+                Text(
+                    stats.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (course.selected || course.hasTest || course.hasBook) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (course.selected) Tag("已选", emphasized = true)
+                    if (course.hasTest) Tag("含实验班")
+                    if (course.hasBook) Tag("需选教材")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    mode == EnrollmentBatchMode.GRAB && !course.selected -> {
+                        Button(
+                            onClick = onSelect,
+                            enabled = !busy && course.secretVal.isNotBlank(),
+                        ) { Text("选这门课") }
+                    }
+                    mode == EnrollmentBatchMode.GRAB && course.selected -> {
+                        Text(
+                            "已在已选里",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    mode == EnrollmentBatchMode.WEIGHT -> {
+                        Text(
+                            if (course.selected || course.weight != null) "已选 · 到「已选」调权重"
+                            else "未选 · 先在官网选课",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        TextButton(onClick = onOpenPortal) { Text("去官网操作") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectedTab(
+    state: EnrollmentUiState,
+    viewModel: EnrollmentViewModel,
+    onOpenPortal: () -> Unit,
+) {
+    val session = state.session ?: return
+    val budget = state.budget
+    var weightTarget by remember { mutableStateOf<EnrollmentSelectedCourse?>(null) }
+    var withdrawTarget by remember { mutableStateOf<EnrollmentSelectedCourse?>(null) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp),
+    ) {
+        Panel(Modifier.padding(top = 6.dp)) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("权重余额", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("已投 ${budget.assigned}", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (budget.remaining != null) "剩余 ${budget.remaining}" else "剩余未知",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    budget.allocatable?.let {
+                        Text(
+                            "可分配 $it",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (session.mode != EnrollmentBatchMode.WEIGHT) {
+                    Text(
+                        "当前轮次「${session.modeLabel}」不是权重轮次，不能在 App 里调权重。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "已选 ${state.selected.size} 门",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = viewModel::loadSelected,
+                enabled = !state.loadingSelected && !state.busy,
+            ) {
+                Text(if (state.loadingSelected) "刷新中…" else "刷新已选")
+            }
+        }
+        when {
+            state.loadingSelected && state.selected.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    BrandLoadingMark(caption = "正在读取已选课程")
+                }
+            }
+            state.selected.isEmpty() -> {
+                EmptyState(
+                    icon = Icons.Outlined.Checklist,
+                    title = "暂无已选课程",
+                    message = if (state.selectedLoaded) "官网已选列表是空的" else "点下方按钮读取已选课程",
+                    action = {
+                        Button(
+                            onClick = viewModel::loadSelected,
+                            enabled = !state.loadingSelected,
+                        ) { Text("刷新已选") }
+                    },
+                )
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    items(state.selected, key = { it.clazzId }) { course ->
+                        SelectedCard(
+                            course = course,
+                            session = session,
+                            busy = state.busy,
+                            onWeight = { weightTarget = course },
+                            onWithdraw = { withdrawTarget = course },
+                        )
+                    }
+                    item {
+                        TextButton(
+                            onClick = onOpenPortal,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("到官网查看 / 调整选课") }
+                    }
+                }
+            }
+        }
+    }
+    weightTarget?.let { course ->
+        WeightDialog(
+            course = course,
+            budget = budget,
+            busy = state.writing,
+            onConfirm = { target ->
+                weightTarget = null
+                viewModel.changeWeight(course, target)
+            },
+            onDismiss = { if (!state.writing) weightTarget = null },
+        )
+    }
+    withdrawTarget?.let { course ->
+        AlertDialog(
+            onDismissRequest = { if (!state.writing) withdrawTarget = null },
+            title = { Text("撤回已投权重？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(course.name, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "会在官网撤回这门课（当前已投 ${course.weight ?: 0} 点）；之后还想选需要重新选课并投权重。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        withdrawTarget = null
+                        viewModel.withdrawWeight(course)
+                    },
+                    enabled = !state.writing,
+                ) { Text("撤回") }
+            },
+            dismissButton = {
+                TextButton(onClick = { withdrawTarget = null }, enabled = !state.writing) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SelectedCard(
+    course: EnrollmentSelectedCourse,
+    session: EnrollmentSessionMeta,
+    busy: Boolean,
+    onWeight: () -> Unit,
+    onWithdraw: () -> Unit,
+) {
+    val editable = course.weightEditable(session)
+    Panel {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    course.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Tag(course.typeLabel)
+            }
+            val sub = listOf(course.teacher, course.source.label).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val stats = buildList {
+                add("已投权重 ${course.weight ?: "—"}")
+                course.bidCount?.let { add("已投注 $it") }
+                course.capacity?.let { add("容量 $it") }
+            }
+            Text(
+                stats.joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    editable -> {
+                        OutlinedButton(onClick = onWeight, enabled = !busy) { Text("改权重") }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = onWithdraw, enabled = !busy) { Text("撤回") }
+                    }
+                    session.mode != EnrollmentBatchMode.WEIGHT -> {
+                        Text(
+                            "权重轮次才能调权",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            "官网未返回可调权参数",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeightDialog(
+    course: EnrollmentSelectedCourse,
+    budget: EnrollmentWeightBudget,
+    busy: Boolean,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(course.weight?.toString() ?: "") }
+    val target = text.toIntOrNull()
+    val error = when {
+        target == null -> if (text.isBlank()) "请输入目标权重" else "请输入整数"
+        else -> budget.check(target, course.weight)
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("改投权重") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(course.name, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "当前 ${course.weight ?: "—"} 点 · 每门最低 ${EnrollmentWeightBudget.MIN_COURSE_WEIGHT} 点",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 4 && it.all { ch -> ch in '0'..'9' }) text = it },
+                    label = { Text("目标权重") },
+                    singleLine = true,
+                    isError = error != null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                if (error != null) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                val allocatable = budget.allocatable
+                if (allocatable != null) {
+                    Text(
+                        "已投 ${budget.assigned} · 可分配 $allocatable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "官网没有给出剩余权重，提交前请自行核对余额。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "提交后会先刷新缓存并读取最新参数，再投放权重并回读确认。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (target != null) onConfirm(target) },
+                enabled = target != null && error == null && !busy,
+            ) { Text("提交") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun OutcomeDialog(outcome: EnrollmentOutcome, onDismiss: () -> Unit) {
+    val (title, detail) = when (outcome) {
+        is EnrollmentOutcome.Enqueued -> "已进入选课队列" to
+            "官网已接收这次选课请求（入队），最终结果以官网为准。稍后可在「已选」里刷新确认。"
+        is EnrollmentOutcome.Success -> "操作成功" to ""
+        is EnrollmentOutcome.AlreadyWithdrawn -> "已撤回" to ""
+        is EnrollmentOutcome.NeedsConfirm -> "需要到官网确认" to
+            "官网返回 301，要求人工确认。请打开选课官网完成确认。"
+        is EnrollmentOutcome.SessionExpired -> "登录态失效" to ""
+        is EnrollmentOutcome.RateLimited -> "官网限流" to "请求过于频繁，请稍后重试。"
+        is EnrollmentOutcome.Retryable -> "官网繁忙" to "服务端瞬时错误，请稍后重试。"
+        is EnrollmentOutcome.NotOpen -> "尚未开放" to ""
+        is EnrollmentOutcome.Full -> "名额已满" to ""
+        is EnrollmentOutcome.Failed -> "未成功" to ""
+        is EnrollmentOutcome.Unrecognized -> "官网返回了未识别结果" to "以官网页面显示为准。"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (detail.isNotBlank()) Text(detail)
+                if (outcome.message.isNotBlank() && outcome.message != detail) {
+                    Text(
+                        outcome.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
+    )
+}

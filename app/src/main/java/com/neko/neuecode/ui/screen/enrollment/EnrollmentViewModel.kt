@@ -1,0 +1,402 @@
+package com.neko.neuecode.ui.screen.enrollment
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.neko.neuecode.data.local.cookie.PersistentCookieJar
+import com.neko.neuecode.data.remote.enrollment.EnrollmentNotOpenException
+import com.neko.neuecode.data.remote.enrollment.EnrollmentPortalSessionDecoder
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionExpiredException
+import com.neko.neuecode.data.repository.EnrollmentRepository
+import com.neko.neuecode.domain.enrollment.EnrollmentClassType
+import com.neko.neuecode.domain.enrollment.EnrollmentClassTypes
+import com.neko.neuecode.domain.enrollment.EnrollmentCourse
+import com.neko.neuecode.domain.enrollment.EnrollmentOutcome
+import com.neko.neuecode.domain.enrollment.EnrollmentSelectedCourse
+import com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta
+import com.neko.neuecode.domain.enrollment.EnrollmentWeightBudget
+import com.neko.neuecode.ui.enrollment.EnrollmentPortalWeb
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.IOException
+import javax.inject.Inject
+
+enum class EnrollmentTab(val label: String) {
+    COURSES("课程"),
+    SELECTED("已选"),
+}
+
+data class EnrollmentUiState(
+    val session: EnrollmentSessionMeta? = null,
+    val tab: EnrollmentTab = EnrollmentTab.COURSES,
+    val classTypes: List<EnrollmentClassType> = EnrollmentClassTypes.fallback,
+    val classType: String = EnrollmentClassTypes.fallback.first().code,
+    val search: String = "",
+    val courses: List<EnrollmentCourse> = emptyList(),
+    val page: Int = 0,
+    val hasMore: Boolean = false,
+    val loadedOnce: Boolean = false,
+    val loadingCourses: Boolean = false,
+    val loadingMore: Boolean = false,
+    val loadingSelected: Boolean = false,
+    val refreshingCache: Boolean = false,
+    val writing: Boolean = false,
+    val selected: List<EnrollmentSelectedCourse> = emptyList(),
+    val selectedLoaded: Boolean = false,
+    val message: String = "",
+    val outsideWindow: Boolean = false,
+    val outcome: EnrollmentOutcome? = null,
+    val autoRefreshing: Boolean = false,
+    /** 每次自增都会触发一次隐藏 WebView 会话探测（自动刷新登录态）。 */
+    val refreshRequest: Int = 0,
+) {
+    val busy: Boolean
+        get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing
+
+    val budget: EnrollmentWeightBudget
+        get() = EnrollmentWeightBudget(
+            assigned = selected.sumOf { it.weight ?: 0 },
+            remaining = session?.remainingWeight,
+        )
+
+    val visibleCourses: List<EnrollmentCourse>
+        get() {
+            val query = search.trim()
+            if (query.isEmpty()) return courses
+            return courses.filter { course ->
+                course.name.contains(query, ignoreCase = true) ||
+                    course.teacher.contains(query, ignoreCase = true) ||
+                    course.clazzId.contains(query, ignoreCase = true) ||
+                    course.clazzType.contains(query, ignoreCase = true)
+            }
+        }
+}
+
+@HiltViewModel
+class EnrollmentViewModel @Inject constructor(
+    private val repository: EnrollmentRepository,
+    private val cookieJar: PersistentCookieJar,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(EnrollmentUiState())
+    val uiState: StateFlow<EnrollmentUiState> = _uiState
+
+    private var started = false
+
+    /** 会话失效时暂存的「刷新完再试一次」动作（读、写分开，避免重复弹窗）。 */
+    private var pendingReadRetry: (() -> Unit)? = null
+    private var pendingWriteRetry: (() -> Unit)? = null
+
+    fun onScreenStarted() {
+        if (started) return
+        started = true
+        val meta = repository.meta() ?: return
+        applySession(meta)
+        loadCatalog(reset = true)
+        loadSelected()
+    }
+
+    fun onPortalReturned(ok: Boolean) {
+        val meta = repository.meta()
+        if (!ok || meta == null) return
+        applySession(meta)
+        _uiState.update { it.copy(message = "", outcome = null) }
+        loadCatalog(reset = true)
+        loadSelected()
+    }
+
+    private fun applySession(meta: EnrollmentSessionMeta) {
+        val types = meta.classTypes.ifEmpty { EnrollmentClassTypes.fallback }
+        _uiState.update { state ->
+            val keep = state.classType.takeIf { code -> types.any { it.code == code } }
+            state.copy(
+                session = meta,
+                classTypes = types,
+                classType = keep ?: types.firstOrNull()?.code.orEmpty(),
+                outsideWindow = false,
+            )
+        }
+    }
+
+    fun selectTab(tab: EnrollmentTab) {
+        _uiState.update { it.copy(tab = tab) }
+        if (tab == EnrollmentTab.SELECTED && !_uiState.value.selectedLoaded && _uiState.value.session != null) {
+            loadSelected()
+        }
+    }
+
+    fun setSearch(value: String) {
+        _uiState.update { it.copy(search = value.take(60)) }
+    }
+
+    fun selectClassType(code: String) {
+        if (code == _uiState.value.classType) return
+        _uiState.update { it.copy(classType = code, courses = emptyList(), page = 0, hasMore = false, loadedOnce = false) }
+        if (_uiState.value.session != null) loadCatalog(reset = true)
+    }
+
+    fun refreshCurrentTab() {
+        when (_uiState.value.tab) {
+            EnrollmentTab.COURSES -> loadCatalog(reset = true)
+            EnrollmentTab.SELECTED -> loadSelected()
+        }
+    }
+
+    // ---------------------------------------------------------------- 读
+
+    fun loadCatalog(reset: Boolean = true) {
+        val state = _uiState.value
+        if (state.session == null) return
+        if (!reset) {
+            loadMore()
+            return
+        }
+        if (state.loadingCourses) return
+        _uiState.update {
+            it.copy(
+                loadingCourses = true,
+                message = "",
+                courses = emptyList(),
+                page = 0,
+                hasMore = false,
+                loadedOnce = false,
+            )
+        }
+        readBlock(retry = { loadCatalog(reset = true) }) {
+            val page = repository.loadCatalog(_uiState.value.classType, 1)
+            _uiState.update {
+                it.copy(
+                    loadingCourses = false,
+                    courses = page.courses,
+                    page = page.pageNumber,
+                    hasMore = page.hasMore,
+                    loadedOnce = true,
+                )
+            }
+        }
+    }
+
+    fun loadMore() {
+        val state = _uiState.value
+        if (state.session == null || state.loadingMore || state.loadingCourses || !state.hasMore) return
+        _uiState.update { it.copy(loadingMore = true) }
+        readBlock(retry = { loadMore() }) {
+            val nextPage = _uiState.value.page + 1
+            val page = repository.loadCatalog(_uiState.value.classType, nextPage)
+            _uiState.update { current ->
+                current.copy(
+                    loadingMore = false,
+                    courses = (current.courses + page.courses).distinctBy { it.clazzId },
+                    page = page.pageNumber,
+                    hasMore = page.hasMore,
+                )
+            }
+        }
+    }
+
+    fun loadSelected() {
+        val state = _uiState.value
+        if (state.session == null || state.loadingSelected) return
+        _uiState.update { it.copy(loadingSelected = true) }
+        readBlock(retry = { loadSelected() }) {
+            val list = repository.loadSelected()
+            _uiState.update { it.copy(loadingSelected = false, selected = list, selectedLoaded = true) }
+        }
+    }
+
+    fun refreshCacheAndReload() {
+        val state = _uiState.value
+        if (state.session == null || state.refreshingCache) return
+        _uiState.update { it.copy(refreshingCache = true, message = "正在刷新官网课程缓存…") }
+        readBlock(retry = { refreshCacheAndReload() }) {
+            repository.refreshCache()
+            val page = repository.loadCatalog(_uiState.value.classType, 1)
+            _uiState.update {
+                it.copy(
+                    refreshingCache = false,
+                    courses = page.courses,
+                    page = page.pageNumber,
+                    hasMore = page.hasMore,
+                    loadedOnce = true,
+                    message = "",
+                )
+            }
+            loadSelected()
+        }
+    }
+
+    private fun readBlock(retry: () -> Unit, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (error: EnrollmentSessionExpiredException) {
+                triggerAuthRefresh(retry = retry, write = false)
+            } catch (error: EnrollmentNotOpenException) {
+                clearLoadingFlags()
+                _uiState.update {
+                    it.copy(
+                        outsideWindow = true,
+                        message = error.message?.takeIf { text -> text.isNotBlank() } ?: "当前不在选课时段",
+                    )
+                }
+            } catch (error: IOException) {
+                clearLoadingFlags()
+                _uiState.update {
+                    it.copy(message = error.message?.takeIf { text -> text.isNotBlank() } ?: "请求失败，请检查网络后重试")
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 写
+
+    fun submitSelect(course: EnrollmentCourse) {
+        runWrite(retried = false) { repository.submitSelect(course) }
+    }
+
+    fun changeWeight(course: EnrollmentSelectedCourse, target: Int) {
+        val error = _uiState.value.budget.check(target, course.weight)
+        if (error != null) {
+            _uiState.update { it.copy(outcome = EnrollmentOutcome.Failed(error)) }
+            return
+        }
+        runWrite(retried = false) { repository.changeWeight(course.clazzId, target) }
+    }
+
+    fun withdrawWeight(course: EnrollmentSelectedCourse) {
+        runWrite(retried = false) { repository.withdrawWeight(course.clazzId) }
+    }
+
+    private fun runWrite(retried: Boolean, block: suspend () -> EnrollmentOutcome) {
+        if (_uiState.value.writing || _uiState.value.autoRefreshing) return
+        _uiState.update { it.copy(writing = true, message = "") }
+        viewModelScope.launch {
+            try {
+                val outcome = block()
+                if (outcome is EnrollmentOutcome.SessionExpired && !retried) {
+                    triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)
+                    return@launch
+                }
+                _uiState.update { it.copy(writing = false, outcome = outcome) }
+                when (outcome) {
+                    is EnrollmentOutcome.Success,
+                    is EnrollmentOutcome.AlreadyWithdrawn,
+                    is EnrollmentOutcome.Enqueued -> loadSelected()
+                    is EnrollmentOutcome.NotOpen -> _uiState.update { it.copy(outsideWindow = true) }
+                    else -> Unit
+                }
+            } catch (error: EnrollmentSessionExpiredException) {
+                if (!retried) {
+                    triggerAuthRefresh(retry = { runWrite(retried = true, block = block) }, write = true)
+                } else {
+                    clearLoadingFlags()
+                    _uiState.update {
+                        it.copy(outcome = EnrollmentOutcome.SessionExpired("选课登录态已失效，请重新同步选课会话"))
+                    }
+                }
+            } catch (error: EnrollmentNotOpenException) {
+                clearLoadingFlags()
+                _uiState.update {
+                    it.copy(outsideWindow = true, outcome = EnrollmentOutcome.NotOpen(error.message ?: "当前不在选课时段"))
+                }
+            } catch (error: IOException) {
+                clearLoadingFlags()
+                _uiState.update {
+                    it.copy(outcome = EnrollmentOutcome.Failed(error.message?.takeIf { text -> text.isNotBlank() } ?: "网络异常，请稍后重试"))
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 自动刷新登录态
+
+    private fun triggerAuthRefresh(retry: () -> Unit, write: Boolean) {
+        if (_uiState.value.autoRefreshing) {
+            clearLoadingFlags()
+            _uiState.update { it.copy(message = "选课登录态可能已失效，请打开选课官网重新同步") }
+            return
+        }
+        if (write) pendingWriteRetry = retry else pendingReadRetry = retry
+        clearLoadingFlags()
+        _uiState.update {
+            it.copy(
+                autoRefreshing = true,
+                refreshRequest = it.refreshRequest + 1,
+                message = "选课登录态可能已变化，正在尝试自动刷新…",
+            )
+        }
+    }
+
+    /** 由隐藏 WebView 探测回传原始 JSON；null 表示超时没有任何会话线索。 */
+    fun onProbeResult(raw: String?) {
+        viewModelScope.launch {
+            val snapshot = EnrollmentPortalSessionDecoder.decode(raw)
+            when {
+                snapshot != null && snapshot.hasSession -> {
+                    runCatching { cookieJar.snapshotFromWebView(listOf(EnrollmentPortalWeb.COOKIE_URL)) }
+                    val session = snapshot.toSession()
+                    repository.storeSession(session)
+                    applySession(session.meta)
+                    _uiState.update { it.copy(autoRefreshing = false, message = "", outcome = null) }
+                    val writeRetry = pendingWriteRetry
+                    val readRetry = pendingReadRetry
+                    pendingWriteRetry = null
+                    pendingReadRetry = null
+                    when {
+                        writeRetry != null -> writeRetry()
+                        readRetry != null -> readRetry()
+                        else -> {
+                            loadCatalog(reset = true)
+                            loadSelected()
+                        }
+                    }
+                }
+                snapshot != null && snapshot.tokenPresent -> {
+                    // 已登录但没有可用轮次：这是未到选课时段/没进轮次，不是登录态失效。
+                    repository.clearSession()
+                    val text = "官网已登录，但当前没有可用的选课轮次（可能不在选课时段）。"
+                    finishProbeFailure(text, message = text)
+                    _uiState.update { it.copy(session = null, outsideWindow = true) }
+                }
+                else -> {
+                    repository.clearSession()
+                    finishProbeFailure("选课登录态已失效，请打开选课官网重新同步。", message = "选课登录态已失效，请打开选课官网重新同步。")
+                    _uiState.update { it.copy(session = null, outsideWindow = false) }
+                }
+            }
+        }
+    }
+
+    private fun finishProbeFailure(outcomeText: String, message: String) {
+        val hadWrite = pendingWriteRetry != null
+        pendingWriteRetry = null
+        pendingReadRetry = null
+        clearLoadingFlags()
+        _uiState.update {
+            it.copy(
+                autoRefreshing = false,
+                message = message,
+                outcome = if (hadWrite) EnrollmentOutcome.SessionExpired(outcomeText) else it.outcome,
+            )
+        }
+    }
+
+    fun dismissOutcome() {
+        _uiState.update { it.copy(outcome = null) }
+    }
+
+    private fun clearLoadingFlags() {
+        _uiState.update {
+            it.copy(
+                loadingCourses = false,
+                loadingMore = false,
+                loadingSelected = false,
+                refreshingCache = false,
+                writing = false,
+            )
+        }
+    }
+
+}

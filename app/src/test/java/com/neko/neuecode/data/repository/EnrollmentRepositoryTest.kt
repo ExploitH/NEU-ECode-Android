@@ -1,0 +1,189 @@
+package com.neko.neuecode.data.repository
+
+import com.neko.neuecode.data.remote.enrollment.EnrollmentHttpClient
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSession
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionHeaders
+import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionStore
+import com.neko.neuecode.data.remote.enrollment.EnrollmentTiming
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
+import com.neko.neuecode.domain.enrollment.EnrollmentOutcome
+import com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Collections
+
+class EnrollmentRepositoryTest {
+
+    private val paths = Collections.synchronizedList(mutableListOf<String>())
+    private val bodies = Collections.synchronizedList(mutableListOf<String>())
+
+    private class Fixture(
+        val server: MockWebServer,
+        val repository: EnrollmentRepository,
+        val paths: List<String>,
+        val bodies: List<String>,
+    ) : AutoCloseable {
+        override fun close() = server.shutdown()
+    }
+
+    private fun json(body: String) = MockResponse()
+        .setBody(body)
+        .setHeader("Content-Type", "application/json;charset=UTF-8")
+
+    private fun fixture(
+        weightedAfterAdd: Boolean = false,
+        withdrawnAfterDel: Boolean = false,
+        failGeneralSelected: Boolean = false,
+        extra: ((String) -> MockResponse?)? = null,
+    ): Fixture {
+        val server = MockWebServer()
+        var weighted = false
+        var withdrawn = false
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                paths += path
+                bodies += request.body.readUtf8()
+                extra?.invoke(path)?.let { return it }
+                return when {
+                    path == "/xsxk/elective/refresh" -> json("""{"code":200,"msg":"ok"}""")
+                    path == "/xsxk/elective/neu/clazz/weightAdd" -> {
+                        weighted = weightedAfterAdd
+                        json("""{"code":200,"msg":"操作成功"}""")
+                    }
+                    path == "/xsxk/elective/neu/clazz/del" -> {
+                        withdrawn = withdrawnAfterDel
+                        json("""{"code":200,"msg":"已退选"}""")
+                    }
+                    path == "/xsxk/elective/clazz/add" -> json("""{"code":200,"msg":"已进入选课队列"}""")
+                    path == "/xsxk/volunteer/xgxk/select" && failGeneralSelected ->
+                        MockResponse().setResponseCode(500).setBody("boom")
+                    path == "/xsxk/volunteer/select" ||
+                        path == "/xsxk/volunteer/xgxk/select" ||
+                        path == "/xsxk/elective/select" -> json(selectedBody(weighted, withdrawn))
+                    path == "/xsxk/elective/clazz/list" ->
+                        json("""{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"电影鉴赏","SKJS":"张三","teachingClassType":"XGKC","QZXKRS":3,"KRL":50,"secretVal":"S1"}]}}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val http = EnrollmentHttpClient(
+            client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build(),
+            baseUrl = server.url("/xsxk").toString().trimEnd('/'),
+            minRequestIntervalMs = 0,
+        )
+        val store = EnrollmentSessionStore()
+        store.replace(
+            EnrollmentSession(
+                headers = EnrollmentSessionHeaders("TOKEN", "B1"),
+                meta = EnrollmentSessionMeta(
+                    batchId = "B1",
+                    batchName = "2026 秋季权重选课",
+                    mode = EnrollmentBatchMode.WEIGHT,
+                    campus = "1",
+                    classTypes = emptyList(),
+                    remainingWeight = 20,
+                ),
+            ),
+        )
+        val repository = EnrollmentRepository(http, store).apply {
+            timing = EnrollmentTiming(maxRetries = 1, retryBaseDelayMs = 5, pollIntervalMs = 5, confirmAttempts = 3)
+        }
+        return Fixture(server, repository, paths, bodies)
+    }
+
+    private fun selectedBody(weighted: Boolean, withdrawn: Boolean): String {
+        if (withdrawn) return """{"code":200,"data":[]}"""
+        val weight = if (weighted) 15 else 10
+        return """{"code":200,"data":[{"JXBID":"C1","KCM":"电影鉴赏","SKJS":"张三","TRQZ":$weight,"teachingClassType":"XGKC","secretVal":"S1","electiveBatchCode":"B1","testTeachingClassID":"","KRL":50,"QZXKRS":4}]}"""
+    }
+
+    @Test
+    fun loadCatalog_includesCampusExceptForAllCourses() = runBlocking {
+        fixture().use { fx ->
+            val page = fx.repository.loadCatalog("XGKC", 1)
+            assertEquals(1, page.courses.size)
+            assertEquals("电影鉴赏", page.courses.single().name)
+            assertTrue(fx.bodies.first().contains("\"campus\":\"1\""))
+
+            fx.repository.loadCatalog("ALLKC", 1)
+            val allBody = fx.bodies.last()
+            assertFalse(allBody.contains("campus"))
+        }
+    }
+
+    @Test
+    fun loadSelected_mergesAndToleratesSingleSourceFailure() = runBlocking {
+        fixture(failGeneralSelected = true).use { fx ->
+            val list = fx.repository.loadSelected()
+            assertEquals(1, list.size)
+            assertEquals(10, list.single().weight)
+            assertTrue(fx.paths.contains("/xsxk/volunteer/xgxk/select"))
+        }
+    }
+
+    @Test
+    fun submitSelect_postsOnlyDocumentedFormFields_andReturnsEnqueued() = runBlocking {
+        fixture().use { fx ->
+            val page = fx.repository.loadCatalog("XGKC", 1)
+            val outcome = fx.repository.submitSelect(page.courses.single())
+            assertTrue(outcome is EnrollmentOutcome.Enqueued)
+            assertEquals("/xsxk/elective/clazz/add", fx.paths.last())
+            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies.last())
+        }
+    }
+
+    @Test
+    fun changeWeight_refreshesReadsFreshParamsThenConfirmsNewWeight() = runBlocking {
+        fixture(weightedAfterAdd = true).use { fx ->
+            val outcome = fx.repository.changeWeight("C1", 15)
+            assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
+            assertTrue(fx.paths.indexOf("/xsxk/elective/refresh") < fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd"))
+            val addIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
+            val body = fx.bodies[addIndex]
+            assertTrue(body.contains("clazzType=XGKC"))
+            assertTrue(body.contains("secretVal=S1"))
+            assertTrue(body.contains("testClazzId="))
+            assertTrue(body.contains("weight=15"))
+            assertFalse(body.contains("batchId"))
+            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/select") > addIndex)
+        }
+    }
+
+    @Test
+    fun changeWeight_needsConfirm_doesNotPollSelected() = runBlocking {
+        fixture(extra = { path ->
+            if (path == "/xsxk/elective/neu/clazz/weightAdd") {
+                json("""{"code":301,"msg":"请到官网确认"}""")
+            } else null
+        }).use { fx ->
+            val outcome = fx.repository.changeWeight("C1", 15)
+            assertTrue(outcome is EnrollmentOutcome.NeedsConfirm)
+            val addIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
+            assertEquals(addIndex, fx.paths.lastIndex)
+        }
+    }
+
+    @Test
+    fun withdrawWeight_confirmsCourseDisappearsFromSelected() = runBlocking {
+        fixture(withdrawnAfterDel = true).use { fx ->
+            val outcome = fx.repository.withdrawWeight("C1")
+            assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
+            val delIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/del")
+            assertTrue(delIndex > 0)
+            val body = fx.bodies[delIndex]
+            assertTrue(body.contains("clazzId=C1"))
+            assertTrue(body.contains("source=xgxkyx"))
+            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/select") > delIndex)
+        }
+    }
+}

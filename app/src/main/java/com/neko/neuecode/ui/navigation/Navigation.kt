@@ -38,6 +38,7 @@ import com.neko.neuecode.domain.model.SessionState
 import com.neko.neuecode.ui.notice.NoticeBadgeStyle
 import com.neko.neuecode.ui.notice.NoticeMeTabIconSlot
 import com.neko.neuecode.ui.screen.academic.JwxtAcademicScreen
+import com.neko.neuecode.ui.screen.enrollment.EnrollmentScreen
 import com.neko.neuecode.ui.screen.intranet.IntranetVpnScreen
 import com.neko.neuecode.ui.screen.paycode.ECodeWebViewScreen
 import com.neko.neuecode.ui.screen.paycode.PayCodeScreen
@@ -204,6 +205,7 @@ fun MainAppScreen(
                     onOpenIntranet = { navController.navigate(MainDestinations.INTRANET) },
                     onOpenScores = { navController.navigate(MainDestinations.academicRoute(MainDestinations.SCORES)) },
                     onOpenExams = { navController.navigate(MainDestinations.academicRoute(MainDestinations.EXAMS)) },
+                    onOpenEnrollment = { navController.navigate(MainDestinations.ENROLLMENT) { launchSingleTop = true } },
                     onOpenNotices = { navController.navigate(MainDestinations.NOTICES) },
                     showNoticeBadge = showNoticeBadge,
                 )
@@ -219,6 +221,10 @@ fun MainAppScreen(
 
             composable(MainDestinations.INTRANET) {
                 IntranetVpnScreen(onBack = { navController.popBackStack() })
+            }
+
+            composable(MainDestinations.ENROLLMENT) {
+                EnrollmentScreen(onBack = { navController.popBackStack() })
             }
 
             composable(MainDestinations.NOTICES) {

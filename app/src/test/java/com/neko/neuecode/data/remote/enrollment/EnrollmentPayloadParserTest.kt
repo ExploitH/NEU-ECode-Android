@@ -1,0 +1,142 @@
+package com.neko.neuecode.data.remote.enrollment
+
+import com.neko.neuecode.domain.enrollment.EnrollmentSelectedSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EnrollmentPayloadParserTest {
+
+    @Test
+    fun envelope_acceptsStringOrNumberCode() {
+        val stringCode = EnrollmentPayloadParser.envelope("""{"code":"200","msg":"ok","data":{"total":1}}""")
+        assertEquals(200, stringCode.code)
+        assertEquals("ok", stringCode.message)
+        assertNotNull(stringCode.data)
+
+        val numberCode = EnrollmentPayloadParser.envelope("""{"code":301,"msg":"需要确认"}""")
+        assertEquals(301, numberCode.code)
+    }
+
+    @Test
+    fun parseCatalogPage_readsNestedClasses_andDoesNotInheritExplicitZero() {
+        val raw = """
+            {
+              "code": 200,
+              "data": {
+                "total": 3,
+                "rows": [
+                  {
+                    "KCM": "电影鉴赏",
+                    "SKJS": "张三",
+                    "KCH": "12345",
+                    "tcList": [
+                      {
+                        "JXBID": "C1",
+                        "teachingClassType": "XGKC",
+                        "QZXKRS": 0,
+                        "YXRS": 12,
+                        "KRL": 60,
+                        "secretVal": "S1"
+                      },
+                      {
+                        "JXBID": "C2",
+                        "QZXKRS": 7,
+                        "KRL": 60,
+                        "secretVal": "S2"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val page = EnrollmentPayloadParser.parseCatalogPage(
+            EnrollmentPayloadParser.envelope(raw).data, pageNumber = 1, pageSize = 100,
+        )
+        assertEquals(2, page.courses.size)
+        assertEquals(3, page.total)
+        assertFalse(page.hasMore)
+        val first = page.courses.first { it.clazzId == "C1" }
+        assertEquals("电影鉴赏", first.name)
+        assertEquals("张三", first.teacher)
+        assertEquals("XGKC", first.clazzType)
+        assertEquals(0, first.bidCount)
+        assertEquals(12, first.enrolledCount)
+        assertEquals(60, first.capacity)
+        assertFalse(first.selected)
+        assertFalse(first.toString().contains("S1"))
+    }
+
+    @Test
+    fun parseCatalogPage_missingTotal_fallsBackToRowCount() {
+        val raw = """{"code":200,"data":{"rows":[{"JXBID":"C1"},{"JXBID":"C2"}]}}"""
+        val data = EnrollmentPayloadParser.envelope(raw).data
+        val exact = EnrollmentPayloadParser.parseCatalogPage(data, pageNumber = 1, pageSize = 2)
+        assertTrue(exact.hasMore)
+        val short = EnrollmentPayloadParser.parseCatalogPage(data, pageNumber = 1, pageSize = 100)
+        assertFalse(short.hasMore)
+    }
+
+    @Test
+    fun parseCatalogPage_flagsForWeightAndSelection() {
+        val raw = """
+            {"code":200,"data":{"total":1,"rows":[{
+              "JXBID":"C9","KCM":"篮球","SKJS":"李四","teachingClassType":"TYKC",
+              "TRQZ":10,"SFYX":"1","hasTest":"1","SFXJC":"1",
+              "electiveBatchCode":"B1","testTeachingClassID":"T7"
+            }]}}
+        """.trimIndent()
+        val page = EnrollmentPayloadParser.parseCatalogPage(
+            EnrollmentPayloadParser.envelope(raw).data, 1, 100,
+        )
+        val course = page.courses.single()
+        assertEquals(10, course.weight)
+        assertTrue(course.selected)
+        assertTrue(course.hasTest)
+        assertTrue(course.hasBook)
+        assertEquals("B1", course.batchId)
+        assertEquals("T7", course.testClazzId)
+    }
+
+    @Test
+    fun parseSelected_readsWeightAndParams() {
+        val raw = """
+            {"code":"200","data":[{
+              "KCM":"羽毛球","SKJS":"王五","JXBID":"C3","TRQZ":"15","KRL":"30",
+              "teachingClassType":"TYKC","secretVal":"SV","electiveBatchCode":"B2",
+              "testTeachingClassID":"T1","QZXKRS":"23"
+            }]}
+        """.trimIndent()
+        val list = EnrollmentPayloadParser.parseSelected(
+            EnrollmentPayloadParser.envelope(raw).data,
+            EnrollmentSelectedSource.GENERAL,
+        )
+        val course = list.single()
+        assertEquals("C3", course.clazzId)
+        assertEquals(15, course.weight)
+        assertEquals(30, course.capacity)
+        assertEquals(23, course.bidCount)
+        assertEquals("B2", course.batchId)
+        assertEquals("T1", course.testClazzId)
+        assertEquals("SV", course.secretVal)
+        assertEquals(EnrollmentSelectedSource.GENERAL, course.source)
+    }
+
+    @Test
+    fun preferSelected_keepsRecordWithWeightParams() {
+        val bare = EnrollmentPayloadParser.parseSelected(
+            """{"data":[{"JXBID":"C1","KCM":"课"}]}""".let(EnrollmentPayloadParser::envelope).data,
+            EnrollmentSelectedSource.ALL,
+        ).single()
+        val rich = EnrollmentPayloadParser.parseSelected(
+            """{"data":[{"JXBID":"C1","KCM":"课","TRQZ":10,"teachingClassType":"XGKC","secretVal":"SV"}]}""".let(EnrollmentPayloadParser::envelope).data,
+            EnrollmentSelectedSource.VOLUNTEER,
+        ).single()
+        val merged = EnrollmentPayloadParser.preferSelected(bare, rich)
+        assertEquals(10, merged.weight)
+        assertEquals("SV", merged.secretVal)
+    }
+}

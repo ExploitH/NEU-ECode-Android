@@ -8,6 +8,14 @@ import org.junit.Test
 class MainDestinationsTest {
 
     @Test
+    fun enrollment_isSecondaryAndDoesNotChangeWidgetLaunch() {
+        assertTrue(MainDestinations.isSecondary("enrollment"))
+        assertFalse(MainDestinations.isBottomBar("enrollment"))
+        assertFalse(MainDestinations.shouldRefreshScheduleWidgets("enrollment"))
+        assertEquals(MainDestinations.PAY, MainDestinations.resolveStartRoute("enrollment"))
+    }
+
+    @Test
     fun bottomBar_isExactlyPayScheduleMeInThatOrder() {
         assertEquals(
             listOf("pay", "schedule", "me"),
