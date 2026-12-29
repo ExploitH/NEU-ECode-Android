@@ -100,11 +100,11 @@ class EnrollmentPortalActivity : ComponentActivity() {
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
-                shouldBlockNavigation(request?.url)
+                handleNavigation(view, request?.url)
 
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
-                shouldBlockNavigation(url?.let(Uri::parse))
+                handleNavigation(view, url?.let(Uri::parse))
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
@@ -126,10 +126,22 @@ class EnrollmentPortalActivity : ComponentActivity() {
         }
     }
 
-    private fun shouldBlockNavigation(uri: Uri?): Boolean {
-        if (uri == null || uri.scheme != "https") return true
+    /**
+     * 只允许 jwxk / pass 两个域；jwxk 的 /xsxk/auth/cas 会 302 到 http 的 CAS 登录页，
+     * 这里把 http 升级成 https 再放行，避免把 CAS 表单按明文提交。
+     */
+    private fun handleNavigation(view: WebView?, uri: Uri?): Boolean {
+        if (uri == null) return true
         val host = uri.host.orEmpty().lowercase()
-        return host != EnrollmentPortalWeb.JWXK_HOST && host != EnrollmentPortalWeb.PASS_HOST
+        if (host != EnrollmentPortalWeb.JWXK_HOST && host != EnrollmentPortalWeb.PASS_HOST) return true
+        return when (uri.scheme?.lowercase()) {
+            "https" -> false
+            "http" -> {
+                view?.loadUrl(uri.buildUpon().scheme("https").build().toString())
+                true
+            }
+            else -> true
+        }
     }
 
     private fun extractSession(view: WebView) {

@@ -8,7 +8,9 @@ import android.webkit.WebView
 internal object EnrollmentPortalWeb {
     const val JWXK_HOST = "jwxk.neu.edu.cn"
     const val PASS_HOST = "pass.neu.edu.cn"
-    const val START_URL = "https://jwxk.neu.edu.cn/xsxk/profile/index.html"
+    /** 直接进 CAS 登录页；未登录时 profile 首页是空壳，不会渲染登录表单。 */
+    const val START_URL =
+        "https://pass.neu.edu.cn/tpass/login?service=https%3A%2F%2Fjwxk.neu.edu.cn%2Fxsxk%2Fauth%2Fcas"
     const val COOKIE_URL = "https://jwxk.neu.edu.cn/xsxk/"
 
     /** 自动刷新探测的等待上限；到点仍没有 token 视为未登录。 */
