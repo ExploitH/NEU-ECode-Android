@@ -54,6 +54,29 @@ internal object EnrollmentPortalWeb {
         if (pairs.isNotEmpty()) store.seed(JWXK_HOST, pairs.toList())
     }
 
+    /**
+     * 读取 CAS 登录页的服务端错误提示（#errormsghide 或可见的 .errorMsgStyle）。
+     * 只用于把「账号与密码不匹配」「验证码错误」之类的原文显示到顶部状态条，方便诊断。
+     */
+    val READ_CAS_ERROR_JS: String = """
+        (function () {
+          try {
+            var nodes = [].slice.call(document.querySelectorAll('#errormsghide, #errormsg, .errorMsgStyle'));
+            for (var i = 0; i < nodes.length; i++) {
+              var n = nodes[i];
+              var text = (n.innerText || n.textContent || '').trim();
+              if (text && (n.offsetWidth || n.offsetHeight || n.getClientRects().length)) return text.slice(0, 80);
+            }
+            return '';
+          } catch (_) { return ''; }
+        })();
+    """.trimIndent()
+
+    fun decodeJsString(raw: String?): String? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun configure(webView: WebView) {
         webView.settings.apply {

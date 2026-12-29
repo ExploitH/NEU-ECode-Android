@@ -114,6 +114,11 @@ class EnrollmentPortalActivity : ComponentActivity() {
                 val uri = url?.let(Uri::parse) ?: return
                 if (!uri.host.equals(EnrollmentPortalWeb.JWXK_HOST, ignoreCase = true)) {
                     statusText = "请完成统一身份认证"
+                    if (uri.host.equals(EnrollmentPortalWeb.PASS_HOST, ignoreCase = true)) {
+                        listOf(400L, 1500L).forEach { d ->
+                            safeView.postDelayed({ readCasMessage(safeView) }, d)
+                        }
+                    }
                     return
                 }
                 statusText = if (uri.path?.contains("/elective/grablessons") == true) {
@@ -150,6 +155,14 @@ class EnrollmentPortalActivity : ComponentActivity() {
                 true
             }
             else -> true
+        }
+    }
+
+    private fun readCasMessage(view: WebView) {
+        if (isCompleting) return
+        view.evaluateJavascript(EnrollmentPortalWeb.READ_CAS_ERROR_JS) { raw ->
+            val text = EnrollmentPortalWeb.decodeJsString(raw).orEmpty()
+            if (text.isNotBlank()) statusText = "统一身份认证：$text"
         }
     }
 
