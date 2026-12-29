@@ -32,6 +32,22 @@ class EnrollmentHttpClient(
     private val requestMutex = Mutex()
     private var lastRequestStartedNanos = 0L
 
+    /** 被限流后的一段时间内退回 [SLOW_REQUEST_INTERVAL_MS]；0 = 未降速。 */
+    @Volatile
+    private var slowUntilNanos = 0L
+
+    /** 官网返回 429 / 「请求过于频繁」时调用：接下来 [SLOW_DOWN_WINDOW_MS] 内按慢间隔发请求。 */
+    fun noteRateLimited() {
+        slowUntilNanos = System.nanoTime() + SLOW_DOWN_WINDOW_MS * 1_000_000L
+    }
+
+    internal fun currentIntervalMs(): Long =
+        if (minRequestIntervalMs > 0 && System.nanoTime() < slowUntilNanos) {
+            maxOf(minRequestIntervalMs, SLOW_REQUEST_INTERVAL_MS)
+        } else {
+            minRequestIntervalMs
+        }
+
     suspend fun post(
         endpoint: EnrollmentEndpoint,
         headers: EnrollmentSessionHeaders,
@@ -48,6 +64,7 @@ class EnrollmentHttpClient(
                 .build()
 
             client.newCall(request).execute().use { response ->
+                if (response.code == 429) noteRateLimited()
                 if (response.isRedirect) {
                     val location = response.header("Location").orEmpty()
                     val signal = if (
@@ -83,10 +100,11 @@ class EnrollmentHttpClient(
     }
 
     private suspend fun paceRequests() {
-        if (minRequestIntervalMs <= 0L) return
+        val interval = currentIntervalMs()
+        if (interval <= 0L) return
         val elapsedMs = (System.nanoTime() - lastRequestStartedNanos) / 1_000_000L
-        if (lastRequestStartedNanos != 0L && elapsedMs < minRequestIntervalMs) {
-            delay(minRequestIntervalMs - elapsedMs)
+        if (lastRequestStartedNanos != 0L && elapsedMs < interval) {
+            delay(interval - elapsedMs)
         }
         lastRequestStartedNanos = System.nanoTime()
     }
@@ -103,7 +121,11 @@ class EnrollmentHttpClient(
     }
 
     companion object {
-        const val DEFAULT_MIN_REQUEST_INTERVAL_MS = 800L
+        /** 主人实测官网极限约 500ms，留 50ms 给网络抖动。 */
+        const val DEFAULT_MIN_REQUEST_INTERVAL_MS = 550L
+        /** 被限流后退回的间隔与持续时长。 */
+        const val SLOW_REQUEST_INTERVAL_MS = 800L
+        const val SLOW_DOWN_WINDOW_MS = 30_000L
     }
 }
 

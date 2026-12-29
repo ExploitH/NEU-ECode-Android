@@ -21,6 +21,20 @@ class EnrollmentHttpClientTest {
     private val headers = EnrollmentSessionHeaders(authorization = "TOKEN", batchId = "B1")
 
     @Test
+    fun pacing_defaults550_andSlowsTo800AfterRateLimit() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(429).setBody("{}").setHeader("Content-Type", "application/json"))
+            val http = EnrollmentHttpClient(
+                client = OkHttpClient.Builder().followRedirects(false).build(),
+                baseUrl = server.url("/xsxk").toString().trimEnd('/'),
+            )
+            assertEquals(550L, http.currentIntervalMs())
+            http.post(EnrollmentEndpoint.CATALOG, headers)
+            assertEquals(800L, http.currentIntervalMs())
+        }
+    }
+
+    @Test
     fun catalog_postsJsonWithAuthAndBatchHeaders() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"code":200,"data":{}}""").setHeader("Content-Type", "application/json;charset=UTF-8"))

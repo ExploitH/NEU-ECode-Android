@@ -35,6 +35,31 @@ enum class EnrollmentTab(val label: String) {
     SELECTED("已选"),
 }
 
+/** 课程列表排序：热度 = 投注人数 / 容量。 */
+enum class EnrollmentSort(val label: String) {
+    DEFAULT("默认顺序"),
+    HOT_FIRST("热度从高到低"),
+    COLD_FIRST("热度从低到高"),
+}
+
+/** 投注人数超过容量（两个数都有时才算）。 */
+val EnrollmentCourse.oversubscribed: Boolean
+    get() {
+        val bids = bidCount ?: return false
+        val cap = capacity?.takeIf { it > 0 } ?: return false
+        return bids > cap
+    }
+
+private val EnrollmentCourse.heat: Double
+    get() {
+        val bids = bidCount ?: return -1.0
+        val cap = capacity?.takeIf { it > 0 } ?: return bids.toDouble()
+        return bids.toDouble() / cap
+    }
+
+/** 只是为了触发本地搜索时自动翻完所有页的上限：课太多就不自动拉。 */
+const val ENROLLMENT_SEARCH_AUTOLOAD_MAX = 300
+
 data class EnrollmentUiState(
     val session: EnrollmentSessionMeta? = null,
     val tab: EnrollmentTab = EnrollmentTab.COURSES,
@@ -71,7 +96,12 @@ data class EnrollmentUiState(
      * 中间态（剩余已变、已选还没回来，或反过来）一律沿用上一次的稳定值，避免 105→140→105 跳动。
      */
     val weightTotal: Int? = null,
+    val sort: EnrollmentSort = EnrollmentSort.DEFAULT,
+    val hideConflict: Boolean = false,
+    val hideOversubscribed: Boolean = false,
 ) {
+    val filtersActive: Boolean get() = sort != EnrollmentSort.DEFAULT || hideConflict || hideOversubscribed
+
     /** 已选与剩余都处于同一次回读之后，可以重算总数；否则返回 null。 */
     val settledWeightTotal: Int?
         get() {
@@ -99,12 +129,18 @@ data class EnrollmentUiState(
     val visibleCourses: List<EnrollmentCourse>
         get() {
             val query = search.trim()
-            if (query.isEmpty()) return courses
-            return courses.filter { course ->
+            var list = if (query.isEmpty()) courses else courses.filter { course ->
                 course.name.contains(query, ignoreCase = true) ||
                     course.teacher.contains(query, ignoreCase = true) ||
                     course.clazzId.contains(query, ignoreCase = true) ||
                     course.clazzType.contains(query, ignoreCase = true)
+            }
+            if (hideConflict) list = list.filterNot { it.conflict }
+            if (hideOversubscribed) list = list.filterNot { it.oversubscribed }
+            return when (sort) {
+                EnrollmentSort.DEFAULT -> list
+                EnrollmentSort.HOT_FIRST -> list.sortedByDescending { it.heat }
+                EnrollmentSort.COLD_FIRST -> list.sortedBy { if (it.heat < 0) Double.MAX_VALUE else it.heat }
             }
         }
 }
@@ -148,10 +184,18 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(pendingReadd = recentStore.load()) }
         val meta = repository.meta() ?: return
         applySession(meta)
-        refreshTermWeight()
-        probeCategories()
+        loadInitial()
+    }
+
+    /**
+     * 进页面/同步后的请求顺序：请求按 Mutex 排队、串行限速，先发的先返回。
+     * 当前分类的课 → 已选（决定按钮能不能点）→ 剩余权重 → 其他分类计数；当前分类的数量直接用列表 total。
+     */
+    private fun loadInitial() {
         loadCatalog(reset = true)
         loadSelected()
+        refreshTermWeight()
+        probeCategories()
     }
 
     fun onPortalReturned(ok: Boolean) {
@@ -162,10 +206,7 @@ class EnrollmentViewModel @Inject constructor(
         pendingWriteRetry = null
         applySession(meta)
         _uiState.update { it.copy(message = "", outcome = null, autoRefreshing = false) }
-        refreshTermWeight()
-        probeCategories()
-        loadCatalog(reset = true)
-        loadSelected()
+        loadInitial()
     }
 
     /** 逐个探测分类的课程数（pageSize=1 只看 total）：chip 上显示数量、0 门的隐藏。 */
@@ -176,6 +217,8 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(categoryCounts = types.associate { t -> t.code to null }) }
         categoryProbeJob = viewModelScope.launch {
             for (type in types) {
+                // 当前分类的数量由课程列表的 total 填，不再重复探测。
+                if (_uiState.value.categoryCounts[type.code] != null) continue
                 val total = try {
                     repository.loadCatalog(type.code, 1, pageSize = 1).total
                 } catch (e: CancellationException) {
@@ -183,7 +226,10 @@ class EnrollmentViewModel @Inject constructor(
                 } catch (_: Exception) {
                     null
                 } ?: continue
-                _uiState.update { it.copy(categoryCounts = it.categoryCounts + (type.code to total)) }
+                _uiState.update { state ->
+                    if (state.categoryCounts[type.code] != null) state
+                    else state.copy(categoryCounts = state.categoryCounts + (type.code to total))
+                }
             }
             // 当前选中的分类一门课都没有时，自动跳到第一个有课的分类（仅探测完成后一次）。
             val state = _uiState.value
@@ -238,7 +284,11 @@ class EnrollmentViewModel @Inject constructor(
         _uiState.update { it.copy(search = next) }
         val state = _uiState.value
         // 只有官网给这个分类列了 KEY 才走服务端搜索；否则继续本地过滤已加载的课。
-        if (state.session == null || !repository.keywordSupported(state.classType)) return
+        if (state.session == null) return
+        if (!repository.keywordSupported(state.classType)) {
+            autoLoadForLocalSearch()
+            return
+        }
         val keyword = next.trim()
         if (keyword == servedKeyword) return
         searchJob?.cancel()
@@ -253,6 +303,23 @@ class EnrollmentViewModel @Inject constructor(
         return if (repository.keywordSupported(state.classType)) state.search.trim() else ""
     }
 
+    fun setSort(sort: EnrollmentSort) = _uiState.update { it.copy(sort = sort) }
+
+    fun toggleHideConflict() = _uiState.update { it.copy(hideConflict = !it.hideConflict) }
+
+    fun toggleHideOversubscribed() = _uiState.update { it.copy(hideOversubscribed = !it.hideOversubscribed) }
+
+    /**
+     * 不支持服务端关键词的分类（如 TJKC）只能在已加载的课里搜：总数不多时把剩下的页自动拉完，
+     * 免得「搜不到」其实是没翻页。每页拉完在 [loadMore] 里会再调一次，直到没有更多。
+     */
+    private fun autoLoadForLocalSearch() {
+        val state = _uiState.value
+        if (state.search.isBlank() || !state.hasMore || repository.keywordSupported(state.classType)) return
+        if ((state.total ?: Int.MAX_VALUE) > ENROLLMENT_SEARCH_AUTOLOAD_MAX) return
+        loadMore()
+    }
+
     fun selectClassType(code: String) {
         if (code == _uiState.value.classType) return
         servedKeyword = ""
@@ -262,11 +329,15 @@ class EnrollmentViewModel @Inject constructor(
         if (_uiState.value.session != null) loadCatalog(reset = true)
     }
 
+    /** 下拉刷新 / 顶栏刷新：课程页刷官网缓存+列表+已选，已选页刷已选；两边都顺手刷剩余权重。 */
     fun refreshCurrentTab() {
-        when (_uiState.value.tab) {
-            EnrollmentTab.COURSES -> loadCatalog(reset = true)
+        val state = _uiState.value
+        if (state.session == null || state.busy) return
+        when (state.tab) {
+            EnrollmentTab.COURSES -> refreshCacheAndReload()
             EnrollmentTab.SELECTED -> loadSelected()
         }
+        refreshTermWeight()
     }
 
     // ---------------------------------------------------------------- 读
@@ -293,6 +364,7 @@ class EnrollmentViewModel @Inject constructor(
             val keyword = currentKeyword()
             val page = repository.loadCatalog(_uiState.value.classType, 1, keyword = keyword)
             servedKeyword = keyword
+            val type = _uiState.value.classType
             _uiState.update {
                 it.copy(
                     loadingCourses = false,
@@ -301,8 +373,14 @@ class EnrollmentViewModel @Inject constructor(
                     hasMore = page.hasMore,
                     total = page.total,
                     loadedOnce = true,
+                    categoryCounts = if (keyword.isBlank() && type in it.categoryCounts) {
+                        it.categoryCounts + (type to page.total)
+                    } else {
+                        it.categoryCounts
+                    },
                 )
             }
+            autoLoadForLocalSearch()
         }
     }
 
@@ -322,6 +400,7 @@ class EnrollmentViewModel @Inject constructor(
                     total = page.total,
                 )
             }
+            autoLoadForLocalSearch()
         }
     }
 

@@ -80,6 +80,9 @@ data class EnrollmentBatch(
     val canSelect: Boolean = true,
     /** 不能选时的官网原话（noSelectReason / noSelectXjztMc）。 */
     val reason: String = "",
+    /** 官网 beginTime / endTime 原文（yyyy-MM-dd HH:mm:ss，北京时间）；没有为空。 */
+    val beginTime: String = "",
+    val endTime: String = "",
 ) {
     val mode: EnrollmentBatchMode get() = EnrollmentBatchMode.from(typeCode)
     val modeLabel: String get() = typeName.ifBlank { mode.label }
@@ -164,6 +167,8 @@ data class EnrollmentSelectedCourse(
     val batchId: String = "",
     val testClazzId: String = "",
     val secretVal: String = "",
+    /** 已选接口没有 SKSJ，只有 YPSJDD 文本；这里存整理过的「周五 7-8节 1-8周」。 */
+    val timeText: String = "",
 ) {
     val typeLabel: String get() = clazzTypeName.ifBlank { EnrollmentClassTypes.nameFor(clazzType) }
 

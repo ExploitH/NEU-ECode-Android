@@ -155,7 +155,9 @@ internal object EnrollmentPortalWeb {
                   typeCode: text(b?.typeCode),
                   typeName: text(b?.typeName),
                   canSelect: raw === undefined || raw === null ? true : (raw === 1 || raw === true || String(raw).trim() === '1' || String(raw).trim().toLowerCase() === 'true'),
-                  reason: text(b?.noSelectReason || b?.noSelectXjztMc)
+                  reason: text(b?.noSelectReason || b?.noSelectXjztMc),
+                  beginTime: text(b?.beginTime),
+                  endTime: text(b?.endTime)
                 });
               });
             } catch (_) {}

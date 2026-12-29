@@ -272,9 +272,11 @@ class EnrollmentRepositoryTest {
             // del 只带 clazzType/clazzId/secretVal（真机验证不带 source 也能撤回）
             assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies[delIndex])
 
-            // 撤回之后必须 refresh + 翻课程列表重新取 secretVal
+            // 预读：课程列表在 del 之前读，del 确认后直接用预读参数 weightAdd，中间不再翻列表
+            val listBefore = (0 until delIndex).any { fx.paths[it] == "/xsxk/elective/clazz/list" }
+            assertTrue("catalog pre-read must happen before del", listBefore)
             val listBetween = (delIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/elective/clazz/list" }
-            assertTrue("list refresh must happen between del and weightAdd", listBetween)
+            assertFalse("no catalog read between del and weightAdd", listBetween)
 
             val body = fx.bodies[addWeightIndex]
             assertTrue(body.contains("clazzType=XGKC"))
@@ -305,13 +307,14 @@ class EnrollmentRepositoryTest {
         fixture(weightedAfterAdd = false, withdrawnAfterDel = true, extra = { path ->
             if (path == "/xsxk/elective/neu/clazz/weightAdd") {
                 addCalls++
-                if (addCalls <= 2) json("""{"code":500,"msg":"系统繁忙"}""") else null
+                // 预读参数那次（2 次含重试）+ 重取参数那次（2 次）都失败，第 5 次是回滚
+                if (addCalls <= 4) json("""{"code":500,"msg":"系统繁忙"}""") else null
             } else null
         }).use { fx ->
             val outcome = fx.repository.changeWeight("C1", 15)
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Failed)
             assertTrue(outcome.message.contains("回滚"))
-            assertEquals(3, addCalls)
+            assertEquals(5, addCalls)
             // 回滚那次按原权重 10 投
             val rollbackBody = fx.bodies[fx.paths.lastIndexOf("/xsxk/elective/neu/clazz/weightAdd")]
             assertTrue(rollbackBody.contains("weight=10"))

@@ -63,6 +63,8 @@ object EnrollmentPortalSessionDecoder {
                             raw == "1" || raw.equals("true", true) || raw == "是"
                         } ?: true,
                         reason = obj.string("reason").trim(),
+                        beginTime = obj.string("beginTime").trim(),
+                        endTime = obj.string("endTime").trim(),
                     )
                 }.distinctBy { it.code },
             )

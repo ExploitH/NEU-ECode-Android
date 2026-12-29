@@ -196,6 +196,7 @@ internal object EnrollmentPayloadParser {
         val batchId: String = "",
         val testClazzId: String = "",
         val secretVal: String = "",
+        val timeText: String = "",
         val source: EnrollmentSelectedSource,
     )
 
@@ -226,6 +227,7 @@ internal object EnrollmentPayloadParser {
                         .ifBlank { inherited.batchId },
                     testClazzId = item.firstString("testTeachingClassID", "testClazzId").ifBlank { inherited.testClazzId },
                     secretVal = item.firstString("secretVal", "SECRETVAL", "secretValue").ifBlank { inherited.secretVal },
+                    timeText = formatPlaceTime(item.firstString("YPSJDD")).ifBlank { inherited.timeText },
                 )
                 val clazzId = item.firstString(
                     "JXBID", "jxbid", "clazzId", "clazzID", "teachingClassID", "teachingClassId", "classId",
@@ -245,6 +247,7 @@ internal object EnrollmentPayloadParser {
                         batchId = context.batchId.ifBlank { fallbackBatchId },
                         testClazzId = context.testClazzId,
                         secretVal = context.secretVal,
+                        timeText = context.timeText,
                     )
                 }
                 item.entrySet().forEach { (key, child) ->
@@ -290,6 +293,37 @@ internal object EnrollmentPayloadParser {
     internal fun dedupeTeachers(raw: String): String {
         val parts = raw.split(',', '，', '、', ';', '；').map { it.trim() }.filter { it.isNotBlank() }
         return parts.distinct().joinToString("、")
+    }
+
+    /**
+     * 已选接口的 YPSJDD：「1-8周[理论]/星期五/第七节-第八节/曾荣飞[主讲]，1-8周[理论]/星期一/第九节-第十节/…」
+     * → 「周五 7-8节 1-8周；周一 9-10节 1-8周」，格式与课程卡 [EnrollmentTime.label] 一致。认不出的段原样保留。
+     */
+    internal fun formatPlaceTime(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.split('，', ',', ';', '；').map { it.trim() }.filter { it.isNotBlank() }.map { seg ->
+            val parts = seg.split('/').map { it.trim() }
+            if (parts.size < 3) return@map seg
+            val weeks = parts[0].replace(Regex("\\[[^\\]]*\\]"), "").trim()
+            val day = parts[1].replace("星期", "周").replace("周天", "周日")
+            val nums = Regex("第([一二三四五六七八九十\\d]+)节").findAll(parts[2]).map { chineseNumber(it.groupValues[1]) }.toList()
+            val block = when {
+                nums.size >= 2 && nums.all { it != null } -> "${nums.first()}-${nums.last()}节"
+                nums.size == 1 && nums[0] != null -> "${nums[0]}节"
+                else -> parts[2]
+            }
+            listOf(day, block, weeks).filter { it.isNotBlank() }.joinToString(" ")
+        }.distinct().joinToString("；")
+    }
+
+    private fun chineseNumber(text: String): Int? {
+        text.toIntOrNull()?.let { return it }
+        val digits = "一二三四五六七八九"
+        val ten = text.indexOf('十')
+        if (ten < 0) return digits.indexOf(text.singleOrNull() ?: return null).takeIf { it >= 0 }?.plus(1)
+        val tens = if (ten == 0) 1 else digits.indexOf(text[0]) + 1
+        val ones = if (ten == text.lastIndex) 0 else digits.indexOf(text[ten + 1]) + 1
+        return if (tens <= 0 || ones < 0) null else tens * 10 + ones
     }
 
     /** 解析上课时间数组 SKSJ（SKZCMC/SKXQ/KSJC/JSJC）。 */

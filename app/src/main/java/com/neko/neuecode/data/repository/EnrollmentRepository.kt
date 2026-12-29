@@ -195,8 +195,8 @@ class EnrollmentRepository @Inject constructor(
     }
 
     /**
-     * 改权重（真机实测流程）：del 撤回旧权重（官网会退选这门课）→ 等它从已选消失
-     * → 刷新列表取最新 secretVal 直接 weightAdd（自己会把课选上）→ 轮询已选确认 TRQZ == 目标。
+     * 改权重（真机实测流程）：预读 clazz/list 参数 → del 撤回旧权重（官网会退选这门课）→ 等它从已选消失
+     * → 用预读的 secretVal 直接 weightAdd（不认就刷新列表重取再投）（自己会把课选上）→ 轮询已选确认 TRQZ == 目标。
      * 投放失败/未确认时按原权重再 weightAdd 一次回滚。
      */
     suspend fun changeWeight(clazzId: String, target: Int): EnrollmentOutcome {
@@ -209,7 +209,11 @@ class EnrollmentRepository @Inject constructor(
                 return EnrollmentOutcome.Failed("当前轮次或官网状态不允许调权")
             }
             val originalWeight = course.weight ?: 0
-            report("① 撤回旧权重（会退选这门课）…")
+            // 实测（2026-12-30）：del 前最后一次 clazz/list 拿到的 secretVal，在 del 确认后直接 weightAdd 仍可用。
+            // 所以先把参数预读好，退选一确认就重投，缩短这门课处于退选状态的时间。
+            report("① 预读课程参数…")
+            val preRead = resolveFreshCourse(session, course.clazzType, clazzId, refresh = false)
+            report("② 撤回旧权重（会退选这门课）…")
             // 真机验证：del 只带 clazzType/clazzId/secretVal（不带 source）就能撤回成功。
             val delFields = linkedMapOf(
                 "clazzType" to course.clazzType,
@@ -222,21 +226,33 @@ class EnrollmentRepository @Inject constructor(
             if (delOutcome !is EnrollmentOutcome.Success && delOutcome !is EnrollmentOutcome.AlreadyWithdrawn) {
                 return stepFailure("撤回旧权重", delOutcome)
             }
-            report("② 等待退选生效…")
+            report("③ 等待退选生效…")
             if (!awaitSelectedState(session, course.source, course.clazzId) { it == null }) {
                 return EnrollmentOutcome.Failed("撤回旧权重后，已选列表里仍能查到这门课，未继续操作（请刷新已选核对）")
             }
-            report("③ 刷新课程列表并投放 $target 点权重…")
-            val granted = selectAndGrantWeight(session, course.clazzType, clazzId, target, fallbackSecretVal = course.secretVal)
-            if (granted is EnrollmentOutcome.Success) {
+            report("④ 投放 $target 点权重…")
+            var granted = if (preRead != null) {
+                grantWithParams(session, course.clazzType, clazzId, target, preRead)
+            } else {
+                null
+            }
+            if (granted == null || (!granted.accepted && granted.outcome !is EnrollmentOutcome.Success)) {
+                // 预读不到或官网不认预读的参数：按老办法刷新缓存、重新取参数再投一次。
+                granted = GrantResult(
+                    selectAndGrantWeight(session, course.clazzType, clazzId, target, fallbackSecretVal = course.secretVal),
+                    accepted = false,
+                )
+            }
+            if (granted.outcome is EnrollmentOutcome.Success) {
                 return EnrollmentOutcome.Success("权重已改：${course.name} 从 $originalWeight 点改为 $target 点")
             }
+            val grantedOutcome = granted.outcome
             report("回滚：按原权重 $originalWeight 点重新投放…")
             val rollback = selectAndGrantWeight(session, course.clazzType, clazzId, originalWeight, fallbackSecretVal = course.secretVal)
             return if (rollback is EnrollmentOutcome.Success) {
-                EnrollmentOutcome.Failed("${granted.message}；已按原权重 $originalWeight 回滚")
+                EnrollmentOutcome.Failed("${grantedOutcome.message}；已按原权重 $originalWeight 回滚")
             } else {
-                EnrollmentOutcome.Failed("${granted.message}；原权重 $originalWeight 回滚也未确认，请到官网核对")
+                EnrollmentOutcome.Failed("${grantedOutcome.message}；原权重 $originalWeight 回滚也未确认，请到官网核对")
             }
         } catch (error: EnrollmentSessionExpiredException) {
             EnrollmentOutcome.SessionExpired(error.message ?: "选课登录态已失效")
@@ -334,8 +350,9 @@ class EnrollmentRepository @Inject constructor(
         session: EnrollmentSession,
         clazzType: String,
         clazzId: String,
+        refresh: Boolean = true,
     ): EnrollmentCourse? {
-        refreshCache()
+        if (refresh) refreshCache()
         val types = listOf(clazzType, EnrollmentClassTypes.ALL)
             .filter { it.isNotBlank() }
             .distinct()
@@ -366,9 +383,26 @@ class EnrollmentRepository @Inject constructor(
     ): EnrollmentOutcome {
         report("刷新课程列表取最新参数…")
         val fresh = resolveFreshCourse(session, clazzType, clazzId)
+        return grantWithParams(session, clazzType, clazzId, target, fresh, fallbackSecretVal).outcome
+    }
+
+    private class GrantResult(val outcome: EnrollmentOutcome, val accepted: Boolean)
+
+    /** 用已经拿到的课程参数直接 weightAdd + 回读确认。accepted=官网接受了 weightAdd（即使没确认到权重）。 */
+    private suspend fun grantWithParams(
+        session: EnrollmentSession,
+        clazzType: String,
+        clazzId: String,
+        target: Int,
+        fresh: EnrollmentCourse?,
+        fallbackSecretVal: String = "",
+    ): GrantResult {
         val secret = fresh?.secretVal?.takeIf { it.isNotBlank() } ?: fallbackSecretVal.trim()
         if (secret.isBlank()) {
-            return EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，也没有可用的会话参数，未提交权重")
+            return GrantResult(
+                EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，也没有可用的会话参数，未提交权重"),
+                accepted = false,
+            )
         }
         val fields = linkedMapOf(
             "clazzType" to (fresh?.clazzType?.takeIf { it.isNotBlank() } ?: clazzType),
@@ -381,14 +415,14 @@ class EnrollmentRepository @Inject constructor(
         report("投放 $target 点权重…")
         val outcome = postWeightAdd(session, fields)
         if (outcome !is EnrollmentOutcome.Success) {
-            return EnrollmentOutcome.Failed("投放权重未成功：${outcome.message}")
+            return GrantResult(EnrollmentOutcome.Failed("投放权重未成功：${outcome.message}"), accepted = false)
         }
         report("回读已选，确认权重…")
         val confirmed = awaitSelectedWeight(session, clazzId, target)
         return if (confirmed) {
-            EnrollmentOutcome.Success("权重已确认 $target 点")
+            GrantResult(EnrollmentOutcome.Success("权重已确认 $target 点"), accepted = true)
         } else {
-            EnrollmentOutcome.Failed("权重请求已接受，但没确认到 $target 点权重，请到官网核对")
+            GrantResult(EnrollmentOutcome.Failed("权重请求已接受，但没确认到 $target 点权重，请到官网核对"), accepted = true)
         }
     }
 
@@ -458,6 +492,7 @@ class EnrollmentRepository @Inject constructor(
             val res = http.post(endpoint, session.headers, EnrollmentRequestBody.Form(fields))
             val env = runCatching { EnrollmentPayloadParser.envelope(res.body) }.getOrNull()
             val outcome = EnrollmentResponseClassifier.classify(action, res.httpCode, env?.code, env?.message.orEmpty())
+            if (outcome is EnrollmentOutcome.RateLimited) http.noteRateLimited()
             if (env == null && outcome is EnrollmentOutcome.Unrecognized) {
                 EnrollmentOutcome.Unrecognized("官网返回了非 JSON 响应（HTTP ${res.httpCode}）")
             } else {
@@ -485,7 +520,10 @@ class EnrollmentRepository @Inject constructor(
                     EnrollmentSessionSignal.BUSINESS_MESSAGE, outcome.message,
                 )
                 is EnrollmentOutcome.NotOpen -> throw EnrollmentNotOpenException(outcome.message)
-                is EnrollmentOutcome.RateLimited -> throw EnrollmentTransportException(outcome.message)
+                is EnrollmentOutcome.RateLimited -> {
+                    http.noteRateLimited()
+                    throw EnrollmentTransportException(outcome.message)
+                }
                 is EnrollmentOutcome.Retryable -> throw EnrollmentTransportException(outcome.message)
                 is EnrollmentOutcome.Success -> Unit
                 else -> throw EnrollmentProtocolException(

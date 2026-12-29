@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Schedule
@@ -48,6 +50,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -57,12 +63,18 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,6 +95,11 @@ import com.neko.neuecode.ui.components.EmptyState
 import com.neko.neuecode.ui.components.InfoBanner
 import com.neko.neuecode.ui.components.Panel
 import com.neko.neuecode.ui.enrollment.EnrollmentPortalActivity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,9 +122,18 @@ fun EnrollmentScreen(
     }
 
     LaunchedEffect(Unit) { viewModel.onScreenStarted() }
+    val snackbar = remember { SnackbarHostState() }
+    val quietOutcome = state.outcome?.takeIf { it.isQuiet }
+    LaunchedEffect(quietOutcome) {
+        val outcome = quietOutcome ?: return@LaunchedEffect
+        // 成功不弹「知道了」对话框：底部提示几秒自己消失。失败/回滚/需确认仍走对话框。
+        viewModel.dismissOutcome()
+        snackbar.showSnackbar(outcome.message.ifBlank { if (outcome is EnrollmentOutcome.AlreadyWithdrawn) "已撤回" else "操作成功" })
+    }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 TopAppBar(
                     title = { Text("选课") },
@@ -170,7 +196,7 @@ fun EnrollmentScreen(
                 onResult = viewModel::onProbeResult,
             )
         }
-        state.outcome?.let { outcome ->
+        state.outcome?.takeIf { !it.isQuiet }?.let { outcome ->
             OutcomeDialog(outcome = outcome, onDismiss = viewModel::dismissOutcome)
         }
     }
@@ -299,6 +325,7 @@ private fun SessionHeader(
                         Tag(session.modeLabel, emphasized = session.mode != EnrollmentBatchMode.UNKNOWN)
                     }
                 }
+                session.batches.firstOrNull { it.code == session.batchId }?.let { BatchCountdown(it) }
                 if (session.mode == EnrollmentBatchMode.WEIGHT || session.remainingWeight != null) {
                     val remaining = session.remainingWeight
                     // 总数用 VM 里的稳定值：写操作/回读中途不跟着剩余或已选单边跳。
@@ -392,42 +419,9 @@ private fun CoursesTab(
     }
     val visibleTypes = if (hiddenTypes.isEmpty()) types else types - hiddenTypes.toSet()
     Column(Modifier.fillMaxSize()) {
-        state.pendingReadd?.let { pending ->
-            val stillSelected = state.selectedLoaded && state.selected.any { it.clazzId == pending.clazzId }
-            if (!stillSelected) {
-                Panel(
-                    Modifier
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "上次撤回：${pending.name}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "原权重 ${pending.weight} 点 · 一点按钮就投回去",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = { pendingDialog = true }) { Text("再投一次") }
-                        IconButton(onClick = viewModel::dismissPendingReadd) {
-                            Icon(Icons.Outlined.Close, contentDescription = "忽略")
-                        }
-                    }
-                }
-            }
-        }
+        val pendingVisible = state.pendingReadd?.let { pending ->
+            !(state.selectedLoaded && state.selected.any { it.clazzId == pending.clazzId })
+        } == true
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -478,7 +472,7 @@ private fun CoursesTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (state.search.isBlank()) {
+                if (state.search.isBlank() && !state.hideConflict && !state.hideOversubscribed) {
                     "已加载 ${state.courses.size} 门" +
                         (state.total?.takeIf { it > state.courses.size }?.let { " / 共 $it 门" } ?: "") +
                         (if (state.hasMore) " · 还有更多" else "")
@@ -497,20 +491,43 @@ private fun CoursesTab(
             ) {
                 Icon(Icons.Outlined.Search, contentDescription = "搜索课程")
             }
-            TextButton(
-                onClick = viewModel::refreshCacheAndReload,
-                enabled = !state.refreshingCache && !state.loadingCourses && !state.autoRefreshing,
-            ) {
-                Text(if (state.refreshingCache) "刷新中…" else "刷新缓存")
+            CourseFilterMenu(state = state, viewModel = viewModel)
+        }
+        val listState = rememberLazyListState()
+        // 滑到倒数第 3 张卡就自动拉下一页（loadMore 自己会拦住并发/没有更多）。
+        val nearEnd by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                info.totalItemsCount > 0 && last >= info.totalItemsCount - 3
             }
         }
+        LaunchedEffect(nearEnd, state.hasMore, state.loadingMore, state.courses.size) {
+            if (nearEnd && state.hasMore && !state.loadingMore) viewModel.loadMore()
+        }
+        PullRefreshArea(
+            refreshing = state.refreshingCache || state.loadingCourses,
+            enabled = state.session != null && !state.busy,
+            onRefresh = viewModel::refreshCurrentTab,
+        ) {
         when {
             state.loadingCourses && state.courses.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     BrandLoadingMark(caption = "正在读取课程列表")
                 }
             }
-            state.courses.isEmpty() -> {
+            state.courses.isEmpty() -> Column {
+                if (pendingVisible) {
+                    state.pendingReadd?.let { pending ->
+                        PendingReaddCard(
+                            name = pending.name,
+                            weight = pending.weight,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            onReadd = { pendingDialog = true },
+                            onDismiss = viewModel::dismissPendingReadd,
+                        )
+                    }
+                }
                 EmptyState(
                     icon = Icons.Outlined.MenuBook,
                     title = "还没有课程",
@@ -527,15 +544,30 @@ private fun CoursesTab(
                 EmptyState(
                     icon = Icons.Outlined.SearchOff,
                     title = "没有匹配的课程",
-                    message = "换个关键词试试",
+                    message = if (state.hideConflict || state.hideOversubscribed) "换个关键词，或在筛选里放宽条件"
+                    else "换个关键词试试",
                 )
             }
             else -> {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    // 「上次撤回」放成列表第一张卡：滑上去就不占位置。
+                    if (pendingVisible) {
+                        state.pendingReadd?.let { pending ->
+                            item(key = "__pending_readd__") {
+                                PendingReaddCard(
+                                    name = pending.name,
+                                    weight = pending.weight,
+                                    onReadd = { pendingDialog = true },
+                                    onDismiss = viewModel::dismissPendingReadd,
+                                )
+                            }
+                        }
+                    }
                     val selectedIds = state.selected.map { it.clazzId }.toSet()
                     items(state.visibleCourses, key = { it.clazzId }) { course ->
                         CourseCard(
@@ -560,7 +592,8 @@ private fun CoursesTab(
                                 if (state.loadingMore) {
                                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                                 } else {
-                                    OutlinedButton(onClick = viewModel::loadMore, enabled = !state.busy) {
+                                    // 正常滑到底会自动加载；留一个文字按钮给加载失败后手动重试。
+                                    TextButton(onClick = viewModel::loadMore, enabled = !state.busy) {
                                         Text("加载更多")
                                     }
                                 }
@@ -569,6 +602,7 @@ private fun CoursesTab(
                     }
                 }
             }
+        }
         }
     }
     weightCourse?.let { course ->
@@ -678,17 +712,18 @@ private fun CourseCard(
                 if (mode == EnrollmentBatchMode.WEIGHT) {
                     // 权重批次的 QZXKRS 是「已投注人数」（预选人数），YXRS 恒为 0 不显示；
                     // 只有已选课程上的 TRQZ 才是「我的权重」，不能拿人数当权重。
-                    course.bidCount?.let { add("投注人数 $it") }
-                    course.capacity?.let { add("容量 $it") }
+                    // 投注人数/容量单独一行带颜色，这里只放「我的权重」。
                     if (inSelectedList) course.weight?.let { add("我的权重 $it") }
                 } else {
-                    course.bidCount?.let { add("已投注 $it") }
+                    course.bidCount?.let { add("投注人数 $it") }
                     course.enrolledCount?.let { add("已选 $it") }
                     course.capacity?.let { add("容量 $it") }
                     course.weight?.takeIf { it > 0 }?.let { add("已投权重 $it") }
                 }
             }
-            if (stats.isNotEmpty()) {
+            if (mode == EnrollmentBatchMode.WEIGHT && (course.bidCount != null || course.capacity != null)) {
+                BidLine(bidCount = course.bidCount, capacity = course.capacity, extra = stats)
+            } else if (stats.isNotEmpty()) {
                 Text(
                     stats.joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
@@ -816,18 +851,19 @@ private fun SelectedTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "已选 ${state.selected.size} 门",
+                "已选 ${state.selected.size} 门" + if (state.loadingSelected) " · 刷新中…" else " · 下拉刷新",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
             )
-            TextButton(
-                onClick = viewModel::loadSelected,
-                enabled = !state.loadingSelected && !state.busy,
-            ) {
-                Text(if (state.loadingSelected) "刷新中…" else "刷新已选")
-            }
         }
+        PullRefreshArea(
+            refreshing = state.loadingSelected || state.weightRefreshing,
+            enabled = !state.busy,
+            onRefresh = viewModel::refreshCurrentTab,
+        ) {
         when {
             state.loadingSelected && state.selected.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -871,6 +907,7 @@ private fun SelectedTab(
                 }
             }
         }
+        }
     }
     weightTarget?.let { course ->
         WeightDialog(
@@ -878,7 +915,9 @@ private fun SelectedTab(
             name = course.name,
             clazzId = course.clazzId,
             currentWeight = course.weight,
-            hint = "提交后会先撤回旧权重（官网会退选这门课），再用最新课程参数直接投新权重并回读确认；中途失败会按原权重回滚。",
+            hint = "官网只能先撤回再重投：提交后先预读课程参数，撤回一确认就按新权重投回去。" +
+                "中途失败会按原权重回滚；如果回滚也没成，这门课会处于退选状态，可在「课程」页用「再投一次」投回。",
+            riskyWithdraw = true,
             budget = budget,
             busy = state.writing,
             onConfirm = { target ->
@@ -949,16 +988,19 @@ private fun SelectedCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            val stats = buildList {
-                add("已投权重 ${course.weight ?: "—"}")
-                course.bidCount?.let { add("已投注 $it") }
-                course.capacity?.let { add("容量 $it") }
-            }
-            Text(
-                stats.joinToString(" · "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            BidLine(
+                bidCount = course.bidCount,
+                capacity = course.capacity,
+                extra = listOf("已投权重 ${course.weight ?: "—"}"),
+                extraFirst = true,
             )
+            if (course.timeText.isNotBlank()) {
+                Text(
+                    course.timeText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -1021,6 +1063,7 @@ private fun WeightDialog(
     budget: EnrollmentWeightBudget,
     busy: Boolean,
     initialWeight: Int? = null,
+    riskyWithdraw: Boolean = false,
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1072,11 +1115,20 @@ private fun WeightDialog(
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 val allocatable = budget.allocatable
-                if (allocatable != null) {
+                val remaining = budget.remaining
+                if (allocatable != null && remaining != null) {
+                    // 提交前预览：改权重只算差值，新投算全额。
+                    val after = target?.let { remaining - (it - (currentWeight ?: 0)) }
                     Text(
-                        "已投 ${budget.assigned} · 可分配 $allocatable",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        when {
+                            after == null -> "剩余 $remaining · 共 $allocatable"
+                            currentWeight != null -> "$currentWeight → $target 点 · 提交后剩余 $after"
+                            else -> "提交后剩余 $after / 共 $allocatable"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (after != null && after < 0) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.primary,
                     )
                 } else {
                     Text(
@@ -1088,7 +1140,8 @@ private fun WeightDialog(
                 Text(
                     hint,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (riskyWithdraw) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
@@ -1138,4 +1191,218 @@ private fun OutcomeDialog(outcome: EnrollmentOutcome, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
     )
+}
+
+
+/** 成功类结果走底部提示，不弹对话框。 */
+private val EnrollmentOutcome.isQuiet: Boolean
+    get() = this is EnrollmentOutcome.Success || this is EnrollmentOutcome.AlreadyWithdrawn
+
+/** 「投注人数 17 / 容量 10 · 超额」：超额标红，快满（≥ 80%）标橙。 */
+@Composable
+private fun BidLine(bidCount: Int?, capacity: Int?, extra: List<String> = emptyList(), extraFirst: Boolean = false) {
+    val cap = capacity?.takeIf { it > 0 }
+    val over = bidCount != null && cap != null && bidCount > cap
+    val near = !over && bidCount != null && cap != null && bidCount * 5 >= cap * 4
+    val bid = buildString {
+        bidCount?.let { append("投注人数 $it") }
+        capacity?.let { if (isNotEmpty()) append(" / "); append("容量 $it") }
+        if (over) append(" · 超额")
+    }
+    val bidColor = when {
+        over -> MaterialTheme.colorScheme.error
+        near -> Color(0xFFE08A00)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val rest = extra.filter { it.isNotBlank() }.joinToString(" · ")
+        if (extraFirst && rest.isNotBlank()) {
+            Text(rest, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (bid.isNotBlank()) Text("·", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (bid.isNotBlank()) {
+            Text(
+                bid,
+                style = MaterialTheme.typography.bodyMedium,
+                color = bidColor,
+                fontWeight = if (over || near) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+        if (!extraFirst && rest.isNotBlank()) {
+            Text("· $rest", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun CourseFilterMenu(state: EnrollmentUiState, viewModel: EnrollmentViewModel) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(
+                Icons.Outlined.FilterList,
+                contentDescription = "排序与筛选",
+                tint = if (state.filtersActive) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            EnrollmentSort.entries.forEach { sort ->
+                DropdownMenuItem(
+                    text = { Text(sort.label) },
+                    onClick = {
+                        viewModel.setSort(sort)
+                        open = false
+                    },
+                    trailingIcon = if (state.sort == sort) {
+                        { Icon(Icons.Outlined.Check, contentDescription = "当前排序") }
+                    } else {
+                        null
+                    },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("隐藏时间冲突的课") },
+                onClick = viewModel::toggleHideConflict,
+                trailingIcon = if (state.hideConflict) {
+                    { Icon(Icons.Outlined.Check, contentDescription = "已开启") }
+                } else {
+                    null
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("只看没超额的课") },
+                onClick = viewModel::toggleHideOversubscribed,
+                trailingIcon = if (state.hideOversubscribed) {
+                    { Icon(Icons.Outlined.Check, contentDescription = "已开启") }
+                } else {
+                    null
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PendingReaddCard(
+    name: String,
+    weight: Int,
+    onReadd: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Panel(modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "上次撤回：$name",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "原权重 $weight 点 · 一点按钮就投回去",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onReadd) { Text("再投一次") }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Outlined.Close, contentDescription = "忽略")
+            }
+        }
+    }
+}
+
+/**
+ * 下拉刷新容器（material3 1.2 的 PullToRefreshContainer）。拉下触发 onRefresh，
+ * 等 refreshing 从 true 回到 false 再收起；请求被拦住（没开始加载）时短暂转一下就收。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PullRefreshArea(
+    refreshing: Boolean,
+    enabled: Boolean,
+    onRefresh: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestRefreshing = rememberUpdatedState(refreshing)
+    val pull = rememberPullToRefreshState(enabled = { latestEnabled })
+    if (pull.isRefreshing) {
+        LaunchedEffect(Unit) {
+            onRefresh()
+            delay(400)
+            snapshotFlow { latestRefreshing.value }.first { !it }
+            pull.endRefresh()
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .nestedScroll(pull.nestedScrollConnection),
+    ) {
+        content()
+        PullToRefreshContainer(state = pull, modifier = Modifier.align(Alignment.TopCenter))
+    }
+}
+
+/** 轮次开放/截止倒计时：官网 beginTime/endTime 是北京时间。没给时间就不显示。 */
+@Composable
+private fun BatchCountdown(batch: EnrollmentBatch) {
+    val begin = remember(batch.beginTime) { parseBatchTime(batch.beginTime) }
+    val end = remember(batch.endTime) { parseBatchTime(batch.endTime) }
+    if (begin == null && end == null) return
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(30_000)
+        }
+    }
+    val (label, urgent) = when {
+        begin != null && now < begin -> "${shortTime(batch.beginTime)} 开始 · 还有 ${formatSpan(begin - now)}" to false
+        end != null && now < end -> "${shortTime(batch.endTime)} 截止 · 还剩 ${formatSpan(end - now)}" to (end - now < 3_600_000L)
+        end != null -> "已于 ${shortTime(batch.endTime)} 截止" to true
+        else -> return
+    }
+    Text(
+        label,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = if (urgent) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+private fun parseBatchTime(raw: String): Long? {
+    if (raw.isBlank()) return null
+    return runCatching {
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+            isLenient = false
+        }.parse(raw.trim())?.time
+    }.getOrNull()
+}
+
+/** 「2026-12-30 13:00:00」→「12-30 13:00」。 */
+private fun shortTime(raw: String): String =
+    raw.trim().let { if (it.length >= 16) it.substring(5, 16) else it }
+
+private fun formatSpan(ms: Long): String {
+    val minutes = (ms / 60_000L).coerceAtLeast(0)
+    val days = minutes / (24 * 60)
+    val hours = (minutes / 60) % 24
+    val mins = minutes % 60
+    return when {
+        days > 0 -> "$days 天 $hours 小时"
+        hours > 0 -> "$hours 小时 $mins 分"
+        mins > 0 -> "$mins 分钟"
+        else -> "不到 1 分钟"
+    }
 }

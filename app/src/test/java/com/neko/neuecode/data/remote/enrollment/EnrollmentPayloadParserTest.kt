@@ -10,6 +10,19 @@ import org.junit.Test
 class EnrollmentPayloadParserTest {
 
     @Test
+    fun formatPlaceTime_turnsYpsjddIntoCompactLabels() {
+        assertEquals(
+            "周五 7-8节 1-8周；周一 9-10节 1-8周",
+            EnrollmentPayloadParser.formatPlaceTime(
+                "1-8周[理论]/星期五/第七节-第八节/曾荣飞[主讲]，1-8周[理论]/星期一/第九节-第十节/曾荣飞[主讲]",
+            ),
+        )
+        assertEquals("周日 11-12节 9-16周", EnrollmentPayloadParser.formatPlaceTime("9-16周/星期日/第十一节-第十二节/某老师"))
+        assertEquals("待定", EnrollmentPayloadParser.formatPlaceTime("待定"))
+        assertEquals("", EnrollmentPayloadParser.formatPlaceTime(""))
+    }
+
+    @Test
     fun envelope_acceptsStringOrNumberCode() {
         val stringCode = EnrollmentPayloadParser.envelope("""{"code":"200","msg":"ok","data":{"total":1}}""")
         assertEquals(200, stringCode.code)
