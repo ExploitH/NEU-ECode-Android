@@ -136,6 +136,7 @@ fun EnrollmentScreen(
     // 没有登录会话时先看实验性功能说明；本次进入页面内看过一次就不再拦。
     var introChecked by rememberSaveable { mutableStateOf(false) }
     var introPassed by rememberSaveable { mutableStateOf(false) }
+    var batchOpen by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val quietOutcome = state.outcome?.takeIf { it.isQuiet }
     LaunchedEffect(quietOutcome) {
@@ -207,7 +208,7 @@ fun EnrollmentScreen(
                         }
                         when (state.tab) {
                             EnrollmentTab.COURSES -> CoursesTab(state, viewModel, onOpenPortal = openPortal)
-                            EnrollmentTab.SELECTED -> SelectedTab(state, viewModel, onOpenPortal = openPortal)
+                            EnrollmentTab.SELECTED -> SelectedTab(state, viewModel, onOpenPortal = openPortal, onOpenBatch = { batchOpen = true })
                         }
                     } else {
                         Spacer(Modifier.height(4.dp))
@@ -220,6 +221,16 @@ fun EnrollmentScreen(
                 request = state.refreshRequest,
                 batchId = state.session?.batchId,
                 onResult = viewModel::onProbeResult,
+            )
+        }
+        if (batchOpen || state.batchRun != null) {
+            BatchAdjustPage(
+                state = state,
+                onStart = viewModel::runBatch,
+                onClose = {
+                    viewModel.dismissBatchRun()
+                    batchOpen = false
+                },
             )
         }
         state.outcome?.takeIf { !it.isQuiet }?.let { outcome ->
@@ -874,22 +885,12 @@ private fun SelectedTab(
     state: EnrollmentUiState,
     viewModel: EnrollmentViewModel,
     onOpenPortal: () -> Unit,
+    onOpenBatch: () -> Unit,
 ) {
     val session = state.session ?: return
     val budget = state.budget
     var weightTarget by remember { mutableStateOf<EnrollmentSelectedCourse?>(null) }
     var withdrawTarget by remember { mutableStateOf<EnrollmentSelectedCourse?>(null) }
-    var batchOpen by remember { mutableStateOf(false) }
-    if (batchOpen || state.batchRun != null) {
-        BatchAdjustDialog(
-            state = state,
-            onStart = viewModel::runBatch,
-            onClose = {
-                viewModel.dismissBatchRun()
-                batchOpen = false
-            },
-        )
-    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -938,7 +939,7 @@ private fun SelectedTab(
             )
             if (session.mode == EnrollmentBatchMode.WEIGHT && state.editableSelected.isNotEmpty()) {
                 TextButton(
-                    onClick = { batchOpen = true },
+                    onClick = onOpenBatch,
                     enabled = !state.busy && budget.remaining != null,
                 ) {
                     Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))

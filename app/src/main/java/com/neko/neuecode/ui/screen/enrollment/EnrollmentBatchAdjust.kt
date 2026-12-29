@@ -1,5 +1,6 @@
 package com.neko.neuecode.ui.screen.enrollment
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -67,8 +68,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.neko.neuecode.domain.enrollment.EnrollmentBatchPlan
 import com.neko.neuecode.domain.enrollment.EnrollmentBatchPlanner
 import com.neko.neuecode.domain.enrollment.EnrollmentBatchRun
@@ -81,51 +80,48 @@ import com.neko.neuecode.ui.components.PanelShape
 
 private val DoneGreen = Color(0xFF2E9D5B)
 
-/** 「已选」页的批量调整：先编辑目标权重，确认后按规划好的顺序一步步执行，全程在同一个全屏页里展示。 */
+/**
+ * 「已选」页的批量调整：先编辑目标权重，确认后按规划好的顺序一步步执行，全程在同一个全屏页里展示。
+ *
+ * 直接盖在选课页上，不用 Dialog：Compose 1.6 的全屏 Dialog 在 Android 15 上内容按整屏高度排版、
+ * 窗口却从状态栏下方开始，底部按钮会被挤出屏幕。
+ */
 @Composable
-internal fun BatchAdjustDialog(
+internal fun BatchAdjustPage(
     state: EnrollmentUiState,
     onStart: (Map<String, Int>) -> Unit,
     onClose: () -> Unit,
 ) {
     val run = state.batchRun
     val running = run != null && !run.finished
-    Dialog(
-        onDismissRequest = { if (!running) onClose() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = !running,
-            dismissOnClickOutside = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
+    // 执行中拦住返回键，不让它退出选课页。
+    BackHandler { if (!running) onClose() }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Row(
                 Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClose, enabled = !running) {
-                        Icon(Icons.Outlined.Close, contentDescription = "关闭")
-                    }
-                    Text(
-                        if (run == null) "批量调整" else "正在调整权重".takeIf { running } ?: "调整结果",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                IconButton(onClick = onClose, enabled = !running) {
+                    Icon(Icons.Outlined.Close, contentDescription = "关闭")
                 }
-                if (run == null) {
-                    BatchEditPane(state = state, onStart = onStart)
-                } else {
-                    BatchRunPane(run = run, progressMessage = state.message, onClose = onClose)
-                }
+                Text(
+                    if (run == null) "批量调整" else "正在调整权重".takeIf { running } ?: "调整结果",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (run == null) {
+                BatchEditPane(state = state, onStart = onStart)
+            } else {
+                BatchRunPane(run = run, progressMessage = state.message, onClose = onClose)
             }
         }
     }
