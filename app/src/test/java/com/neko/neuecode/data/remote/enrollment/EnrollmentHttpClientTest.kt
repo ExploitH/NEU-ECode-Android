@@ -106,6 +106,38 @@ class EnrollmentHttpClientTest {
     }
 
     @Test
+    fun rotatedSessionCookie_isSentOnceOnNextRequest() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                    if (request.path == "/xsxk/elective/clazz/list") {
+                        MockResponse().setBody("""{"code":200,"data":{}}""")
+                            .setHeader("Content-Type", "application/json")
+                            .addHeader("Set-Cookie", "JSESSIONID=new; Path=/xsxk; HttpOnly")
+                    } else {
+                        MockResponse().setBody("""{"code":200,"data":[]}""").setHeader("Content-Type", "application/json")
+                    }
+            }
+            val host = server.url("/xsxk").host
+            val store = EnrollmentCookieStore()
+            store.seed(host, listOf("JSESSIONID" to "old", "route" to "r1"), secure = false)
+            val http = EnrollmentHttpClient(
+                client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build(),
+                cookieStore = store,
+                baseUrl = server.url("/xsxk").toString().trimEnd('/'),
+                minRequestIntervalMs = 0,
+            )
+            http.post(EnrollmentEndpoint.CATALOG, headers)
+            server.takeRequest()
+            http.post(EnrollmentEndpoint.VOLUNTEER_SELECTED, headers)
+            val second = server.takeRequest()
+            val cookie = second.getHeader("Cookie").orEmpty()
+            assertEquals(1, Regex("JSESSIONID=").findAll(cookie).count())
+            assertTrue(cookie.contains("JSESSIONID=new"))
+        }
+    }
+
+    @Test
     fun json401And429_areReturnedToCallerForClassification() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":401,"msg":"未登录"}""").setHeader("Content-Type", "application/json"))

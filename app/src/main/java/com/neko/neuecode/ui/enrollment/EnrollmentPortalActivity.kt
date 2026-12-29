@@ -38,7 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
-import com.neko.neuecode.data.local.cookie.PersistentCookieJar
+import com.neko.neuecode.data.remote.enrollment.EnrollmentCookieStore
 import com.neko.neuecode.data.remote.enrollment.EnrollmentPortalSessionDecoder
 import com.neko.neuecode.data.remote.enrollment.EnrollmentPortalSnapshot
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionStore
@@ -54,7 +54,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class EnrollmentPortalActivity : ComponentActivity() {
     @Inject
-    lateinit var cookieJar: PersistentCookieJar
+    lateinit var cookieStore: EnrollmentCookieStore
 
     @Inject
     lateinit var sessionStore: EnrollmentSessionStore
@@ -162,7 +162,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
         statusText = "会话已同步，正在返回"
         lifecycleScope.launch {
             try {
-                cookieJar.snapshotFromWebView(listOf(EnrollmentPortalWeb.COOKIE_URL))
+                EnrollmentPortalWeb.snapshotCookies(cookieStore)
                 sessionStore.replace(snapshot.toSession())
                 setResult(Activity.RESULT_OK)
                 finish()

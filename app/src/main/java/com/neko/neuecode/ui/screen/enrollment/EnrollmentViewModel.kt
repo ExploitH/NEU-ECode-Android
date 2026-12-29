@@ -2,7 +2,7 @@ package com.neko.neuecode.ui.screen.enrollment
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.neko.neuecode.data.local.cookie.PersistentCookieJar
+import com.neko.neuecode.data.remote.enrollment.EnrollmentCookieStore
 import com.neko.neuecode.data.remote.enrollment.EnrollmentNotOpenException
 import com.neko.neuecode.data.remote.enrollment.EnrollmentPortalSessionDecoder
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionExpiredException
@@ -77,7 +77,7 @@ data class EnrollmentUiState(
 @HiltViewModel
 class EnrollmentViewModel @Inject constructor(
     private val repository: EnrollmentRepository,
-    private val cookieJar: PersistentCookieJar,
+    private val cookieStore: EnrollmentCookieStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EnrollmentUiState())
@@ -335,7 +335,7 @@ class EnrollmentViewModel @Inject constructor(
             val snapshot = EnrollmentPortalSessionDecoder.decode(raw)
             when {
                 snapshot != null && snapshot.hasSession -> {
-                    runCatching { cookieJar.snapshotFromWebView(listOf(EnrollmentPortalWeb.COOKIE_URL)) }
+                    runCatching { EnrollmentPortalWeb.snapshotCookies(cookieStore) }
                     val session = snapshot.toSession()
                     repository.storeSession(session)
                     applySession(session.meta)

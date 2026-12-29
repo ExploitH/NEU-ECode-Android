@@ -154,6 +154,7 @@ fun EnrollmentScreen(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
             EnrollmentSessionProbe(
                 request = state.refreshRequest,
+                batchId = state.session?.batchId,
                 onResult = viewModel::onProbeResult,
             )
         }

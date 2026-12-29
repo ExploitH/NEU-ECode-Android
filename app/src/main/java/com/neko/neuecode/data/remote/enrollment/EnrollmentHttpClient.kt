@@ -21,10 +21,14 @@ import java.io.IOException
  * - 重定向/HTML/401 统一抛出 [EnrollmentSessionExpiredException]，并带信号给上层判断是否自动刷新登录态。
  */
 class EnrollmentHttpClient(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
+    cookieStore: EnrollmentCookieStore = EnrollmentCookieStore(),
     private val baseUrl: String = JWXK_BASE_URL,
     private val minRequestIntervalMs: Long = DEFAULT_MIN_REQUEST_INTERVAL_MS,
 ) {
+    /** 换掉共享 CookieJar：选课会话必须同名覆盖，不能按 path 留两份（见 EnrollmentCookieStore）。 */
+    private val client: OkHttpClient = client.newBuilder().cookieJar(cookieStore).build()
+
     private val requestMutex = Mutex()
     private var lastRequestStartedNanos = 0L
 

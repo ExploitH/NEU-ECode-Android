@@ -6,6 +6,7 @@ import com.neko.neuecode.data.local.cookie.PersistentCookieJar
 import com.neko.neuecode.data.remote.NeuCampusHttp
 import com.neko.neuecode.data.remote.api.PersonalApi
 import com.neko.neuecode.data.remote.ecode.ECodePayCodeApi
+import com.neko.neuecode.data.remote.enrollment.EnrollmentCookieStore
 import com.neko.neuecode.data.remote.enrollment.EnrollmentHttpClient
 import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionStore
 import com.neko.neuecode.data.repository.EnrollmentRepository
@@ -157,8 +158,11 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideEnrollmentHttpClient(okHttpClient: OkHttpClient): EnrollmentHttpClient {
-        return EnrollmentHttpClient(okHttpClient)
+    fun provideEnrollmentHttpClient(
+        okHttpClient: OkHttpClient,
+        enrollmentCookieStore: EnrollmentCookieStore,
+    ): EnrollmentHttpClient {
+        return EnrollmentHttpClient(okHttpClient, enrollmentCookieStore)
     }
 
     @Provides
@@ -183,6 +187,7 @@ object NetworkModule {
     private fun sanitizeNetworkLog(message: String): String {
         return message
             .replace(Regex("(?i)(authorization-str: )\\S+"), "$1<redacted>")
+            .replace(Regex("(?i)(authorization: )\\S+"), "$1<redacted>")
             .replace(Regex("(?i)(Cookie: ).*"), "$1<redacted>")
             .replace(Regex("(?i)(Set-Cookie: ).*"), "$1<redacted>")
             .replace(Regex("(?i)(content=)[^&\\s]+"), "$1<redacted>")

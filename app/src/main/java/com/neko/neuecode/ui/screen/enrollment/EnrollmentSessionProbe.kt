@@ -22,7 +22,7 @@ import kotlinx.coroutines.delay
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun EnrollmentSessionProbe(request: Int, onResult: (String?) -> Unit) {
+internal fun EnrollmentSessionProbe(request: Int, batchId: String? = null, onResult: (String?) -> Unit) {
     if (request <= 0) return
     key(request) {
         val delivered = remember { BooleanArray(1) }
@@ -52,7 +52,7 @@ internal fun EnrollmentSessionProbe(request: Int, onResult: (String?) -> Unit) {
                             }
                         }
                     }
-                    loadUrl(EnrollmentPortalWeb.START_URL)
+                    loadUrl(EnrollmentPortalWeb.probeUrl(batchId))
                 }
             },
             onRelease = { view ->
