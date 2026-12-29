@@ -362,11 +362,18 @@ private fun CoursesTab(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val selectedIds = state.selected.map { it.clazzId }.toSet()
                     items(state.visibleCourses, key = { it.clazzId }) { course ->
+                        // 「已选」以已选接口为准；已选还没读到时才退回官网行上的 SFYX 标记。
+                        val inSelectedList = when {
+                            state.selectedLoaded -> course.clazzId in selectedIds
+                            else -> course.selected
+                        }
                         CourseCard(
                             course = course,
                             mode = mode,
                             busy = state.busy,
+                            inSelectedList = inSelectedList,
                             onSelect = { confirmCourse = course },
                             onOpenPortal = onOpenPortal,
                         )
@@ -433,6 +440,7 @@ private fun CourseCard(
     course: EnrollmentCourse,
     mode: EnrollmentBatchMode,
     busy: Boolean,
+    inSelectedList: Boolean,
     onSelect: () -> Unit,
     onOpenPortal: () -> Unit,
 ) {
@@ -459,10 +467,18 @@ private fun CourseCard(
                 )
             }
             val stats = buildList {
-                course.bidCount?.let { add("已投注 $it") }
-                course.enrolledCount?.let { add("已选 $it") }
-                course.capacity?.let { add("容量 $it") }
-                course.weight?.takeIf { it > 0 }?.let { add("已投权重 $it") }
+                if (mode == EnrollmentBatchMode.WEIGHT) {
+                    // 权重批次的 QZXKRS 是「已投注人数」（预选人数），YXRS 恒为 0 不显示；
+                    // 只有已选课程上的 TRQZ 才是「我的权重」，不能拿人数当权重。
+                    course.bidCount?.let { add("投注人数 $it") }
+                    course.capacity?.let { add("容量 $it") }
+                    if (inSelectedList) course.weight?.let { add("我的权重 $it") }
+                } else {
+                    course.bidCount?.let { add("已投注 $it") }
+                    course.enrolledCount?.let { add("已选 $it") }
+                    course.capacity?.let { add("容量 $it") }
+                    course.weight?.takeIf { it > 0 }?.let { add("已投权重 $it") }
+                }
             }
             if (stats.isNotEmpty()) {
                 Text(
@@ -471,9 +487,9 @@ private fun CourseCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (course.selected || course.hasTest || course.hasBook) {
+            if (inSelectedList || course.hasTest || course.hasBook) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (course.selected) Tag("已选", emphasized = true)
+                    if (inSelectedList) Tag("已选", emphasized = true)
                     if (course.hasTest) Tag("含实验班")
                     if (course.hasBook) Tag("需选教材")
                 }
@@ -484,13 +500,13 @@ private fun CourseCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
-                    mode == EnrollmentBatchMode.GRAB && !course.selected -> {
+                    mode == EnrollmentBatchMode.GRAB && !inSelectedList -> {
                         Button(
                             onClick = onSelect,
                             enabled = !busy && course.secretVal.isNotBlank(),
                         ) { Text("选这门课") }
                     }
-                    mode == EnrollmentBatchMode.GRAB && course.selected -> {
+                    mode == EnrollmentBatchMode.GRAB && inSelectedList -> {
                         Text(
                             "已在已选里",
                             style = MaterialTheme.typography.bodySmall,
@@ -499,7 +515,7 @@ private fun CourseCard(
                     }
                     mode == EnrollmentBatchMode.WEIGHT -> {
                         Text(
-                            if (course.selected || course.weight != null) "已选 · 到「已选」调权重"
+                            if (inSelectedList) "已选 · 到「已选」调权重"
                             else "未选 · 先在官网选课",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
