@@ -275,6 +275,7 @@ private fun CoursesTab(
     val types = state.classTypes.ifEmpty { EnrollmentClassTypes.fallback }
     val mode = state.session?.mode ?: EnrollmentBatchMode.UNKNOWN
     var confirmCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
+    var weightCourse by remember { mutableStateOf<EnrollmentCourse?>(null) }
     Column(Modifier.fillMaxSize()) {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -375,6 +376,7 @@ private fun CoursesTab(
                             busy = state.busy,
                             inSelectedList = inSelectedList,
                             onSelect = { confirmCourse = course },
+                            onGrantWeight = { weightCourse = course },
                             onOpenPortal = onOpenPortal,
                         )
                     }
@@ -399,6 +401,22 @@ private fun CoursesTab(
                 }
             }
         }
+    }
+    weightCourse?.let { course ->
+        WeightDialog(
+            title = "投放权重",
+            name = course.name,
+            clazzId = course.clazzId,
+            currentWeight = null,
+            hint = "会先选上这门课，再从刷新后的课程列表拿最新参数投放权重，并回读已选确认。",
+            budget = state.budget,
+            busy = state.writing,
+            onConfirm = { target ->
+                weightCourse = null
+                viewModel.grantWeight(course, target)
+            },
+            onDismiss = { if (!state.writing) weightCourse = null },
+        )
     }
     confirmCourse?.let { course ->
         AlertDialog(
@@ -442,6 +460,7 @@ private fun CourseCard(
     busy: Boolean,
     inSelectedList: Boolean,
     onSelect: () -> Unit,
+    onGrantWeight: () -> Unit,
     onOpenPortal: () -> Unit,
 ) {
     Panel {
@@ -513,10 +532,15 @@ private fun CourseCard(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    mode == EnrollmentBatchMode.WEIGHT -> {
+                    mode == EnrollmentBatchMode.WEIGHT && !inSelectedList -> {
+                        Button(
+                            onClick = onGrantWeight,
+                            enabled = !busy && course.secretVal.isNotBlank(),
+                        ) { Text("投权重") }
+                    }
+                    mode == EnrollmentBatchMode.WEIGHT && inSelectedList -> {
                         Text(
-                            if (inSelectedList) "已选 · 到「已选」调权重"
-                            else "未选 · 先在官网选课",
+                            "已选 · 到「已选」调权重",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -638,7 +662,11 @@ private fun SelectedTab(
     }
     weightTarget?.let { course ->
         WeightDialog(
-            course = course,
+            title = "改投权重",
+            name = course.name,
+            clazzId = course.clazzId,
+            currentWeight = course.weight,
+            hint = "提交后会先撤回旧权重（官网会退选这门课），再用刷新后的课程参数重新选上并投新权重、回读确认；中途失败会按原权重回滚。",
             budget = budget,
             busy = state.writing,
             onConfirm = { target ->
@@ -752,26 +780,31 @@ private fun SelectedCard(
 
 @Composable
 private fun WeightDialog(
-    course: EnrollmentSelectedCourse,
+    title: String,
+    name: String,
+    clazzId: String,
+    currentWeight: Int?,
+    hint: String,
     budget: EnrollmentWeightBudget,
     busy: Boolean,
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember(course.clazzId) { mutableStateOf(course.weight?.toString() ?: "") }
+    var text by remember(clazzId) { mutableStateOf(currentWeight?.toString() ?: "") }
     val target = text.toIntOrNull()
     val error = when {
         target == null -> if (text.isBlank()) "请输入目标权重" else "请输入整数"
-        else -> budget.check(target, course.weight)
+        else -> budget.check(target, currentWeight)
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("改投权重") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(course.name, fontWeight = FontWeight.SemiBold)
+                Text(name, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "当前 ${course.weight ?: "—"} 点 · 每门最低 ${EnrollmentWeightBudget.MIN_COURSE_WEIGHT} 点",
+                    if (currentWeight != null) "当前 $currentWeight 点 · 每门最低 ${EnrollmentWeightBudget.MIN_COURSE_WEIGHT} 点"
+                    else "还未选上 · 每门最低 ${EnrollmentWeightBudget.MIN_COURSE_WEIGHT} 点",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -801,7 +834,7 @@ private fun WeightDialog(
                     )
                 }
                 Text(
-                    "提交后会先撤回旧权重、刷新缓存从课程列表拿最新参数，再重投新权重并回读确认；中途失败会按原权重回滚。",
+                    hint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

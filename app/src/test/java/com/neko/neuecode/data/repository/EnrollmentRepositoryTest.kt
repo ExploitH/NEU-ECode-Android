@@ -67,7 +67,10 @@ class EnrollmentRepositoryTest {
                         withdrawn = withdrawnAfterDel
                         json("""{"code":200,"msg":"已退选"}""")
                     }
-                    path == "/xsxk/elective/clazz/add" -> json("""{"code":200,"msg":"已进入选课队列"}""")
+                    path == "/xsxk/elective/clazz/add" -> {
+                        withdrawn = false
+                        json("""{"code":200,"msg":"已进入选课队列"}""")
+                    }
                     path == "/xsxk/volunteer/xgxk/select" && failGeneralSelected ->
                         MockResponse().setResponseCode(500).setBody("boom")
                     path == "/xsxk/volunteer/select" -> json("""{"code":200,"data":[]}""")
@@ -96,6 +99,60 @@ class EnrollmentRepositoryTest {
                     campus = "1",
                     classTypes = emptyList(),
                     remainingWeight = 20,
+                ),
+            ),
+        )
+        val repository = EnrollmentRepository(http, store).apply {
+            timing = EnrollmentTiming(maxRetries = 1, retryBaseDelayMs = 5, pollIntervalMs = 5, confirmAttempts = 3)
+        }
+        return Fixture(server, repository, paths, bodies)
+    }
+
+    /** 模拟「课程还没选上 → clazz/add → 已选出现 → weightAdd → TRQZ 变目标值」的官网状态。 */
+    private fun grantFixture(): Fixture {
+        val server = MockWebServer()
+        var selected = false
+        var weight = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                paths += path
+                bodies += request.body.readUtf8()
+                return when {
+                    path == "/xsxk/elective/refresh" -> json("""{"code":200,"msg":"ok"}""")
+                    path == "/xsxk/elective/clazz/list" -> json(
+                        """{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"电影鉴赏","SKJS":"张三","teachingClassType":"XGKC","QZXKRS":3,"KRL":50,"secretVal":"S-FRESH"}]}}""",
+                    )
+                    path == "/xsxk/elective/clazz/add" -> {
+                        selected = true
+                        json("""{"code":200,"msg":"已进入选课队列"}""")
+                    }
+                    path == "/xsxk/elective/neu/clazz/weightAdd" -> {
+                        weight = 17
+                        json("""{"code":200,"msg":"操作成功"}""")
+                    }
+                    path == "/xsxk/volunteer/select" -> json("""{"code":200,"data":[]}""")
+                    path == "/xsxk/volunteer/xgxk/select" || path == "/xsxk/elective/select" ->
+                        if (selected) json(
+                            """{"code":200,"data":[{"JXBID":"C1","KCM":"电影鉴赏","teachingClassType":"XGKC","TRQZ":$weight,"secretVal":"S-SEL","electiveBatchCode":"B1"}]}""",
+                        ) else json("""{"code":200,"data":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val http = EnrollmentHttpClient(
+            client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build(),
+            baseUrl = server.url("/xsxk").toString().trimEnd('/'),
+            minRequestIntervalMs = 0,
+        )
+        val store = EnrollmentSessionStore()
+        store.replace(
+            EnrollmentSession(
+                headers = EnrollmentSessionHeaders("TOKEN", "B1"),
+                meta = EnrollmentSessionMeta(
+                    batchId = "B1", batchName = "2026 秋季权重选课", mode = EnrollmentBatchMode.WEIGHT,
+                    campus = "1", classTypes = emptyList(), remainingWeight = 20,
                 ),
             ),
         )
@@ -197,8 +254,9 @@ class EnrollmentRepositoryTest {
             val outcome = fx.repository.changeWeight("C1", 15)
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
             val delIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/del")
-            val addIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
-            assertTrue("del must run before weightAdd", delIndex in 1 until addIndex)
+            val addIndex = fx.paths.indexOf("/xsxk/elective/clazz/add")
+            val addWeightIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
+            assertTrue("del → add → weightAdd order", delIndex in 1 until addIndex && addIndex < addWeightIndex)
 
             val delBody = fx.bodies[delIndex]
             assertTrue(delBody.contains("clazzType=XGKC"))
@@ -206,17 +264,19 @@ class EnrollmentRepositoryTest {
             assertTrue(delBody.contains("secretVal=S1"))
             assertTrue(delBody.contains("source=xgxkyx"))
 
-            // 撤回之后必须 refresh + 翻课程列表重新取 secretVal
-            val listBetween = (delIndex + 1 until addIndex).any { fx.paths[it] == "/xsxk/elective/clazz/list" }
-            assertTrue("list refresh must happen between del and weightAdd", listBetween)
+            // 退选后先用 clazz/list 的新 secretVal 把课选回去（只带三个表单字段）
+            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S1", fx.bodies[addIndex])
+            // add 之后再轮询已选确认出现，才轮到 weightAdd
+            val pollBetweenAdd = (addIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/volunteer/xgxk/select" }
+            assertTrue("selected poll must happen between add and weightAdd", pollBetweenAdd)
 
-            val body = fx.bodies[addIndex]
+            val body = fx.bodies[addWeightIndex]
             assertTrue(body.contains("clazzType=XGKC"))
             assertTrue(body.contains("secretVal=S1"))
             assertTrue(body.contains("testClazzId="))
             assertTrue(body.contains("weight=15"))
             assertFalse(body.contains("batchId"))
-            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > addIndex)
+            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > addWeightIndex)
         }
     }
 
@@ -249,6 +309,51 @@ class EnrollmentRepositoryTest {
             // 回滚那次按原权重 10 投
             val rollbackBody = fx.bodies[fx.paths.lastIndexOf("/xsxk/elective/neu/clazz/weightAdd")]
             assertTrue(rollbackBody.contains("weight=10"))
+        }
+    }
+
+    @Test
+    fun addWithWeight_selectsCourseFirstThenAddsWeight() = runBlocking {
+        grantFixture().use { fx ->
+            val course = com.neko.neuecode.domain.enrollment.EnrollmentCourse(
+                clazzId = "C1",
+                name = "电影鉴赏",
+                clazzType = "XGKC",
+                secretVal = "S-CATALOG",
+            )
+            val outcome = fx.repository.addWithWeight(course, 17)
+            assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
+            val addIndex = fx.paths.indexOf("/xsxk/elective/clazz/add")
+            val addWeightIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
+            assertTrue(addIndex in 1 until addWeightIndex)
+            // 选课请求先 refresh + 列表刷新拿 fresh secretVal，且只带三个表单字段
+            assertEquals("clazzType=XGKC&clazzId=C1&secretVal=S-FRESH", fx.bodies[addIndex])
+            // add 之后先轮询已选确认出现，再 weightAdd
+            val selectedBetween = (addIndex + 1 until addWeightIndex).any { fx.paths[it] == "/xsxk/volunteer/xgxk/select" }
+            assertTrue(selectedBetween)
+            val weightBody = fx.bodies[addWeightIndex]
+            assertTrue(weightBody.contains("secretVal=S-FRESH"))
+            assertTrue(weightBody.contains("weight=17"))
+            assertTrue(weightBody.contains("testClazzId="))
+        }
+    }
+
+    @Test
+    fun addWithWeight_rejectsNonWeightBatch() = runBlocking {
+        grantFixture().use { fx ->
+            // 把会话改成先到先得轮次
+            fx.repository.storeSession(
+                EnrollmentSession(
+                    headers = EnrollmentSessionHeaders("TOKEN", "B1"),
+                    meta = EnrollmentSessionMeta(batchId = "B1", batchName = "抢选", mode = EnrollmentBatchMode.GRAB),
+                ),
+            )
+            val outcome = fx.repository.addWithWeight(
+                com.neko.neuecode.domain.enrollment.EnrollmentCourse(clazzId = "C1", name = "电影鉴赏", clazzType = "XGKC"),
+                17,
+            )
+            assertTrue(outcome is EnrollmentOutcome.Failed)
+            assertFalse(fx.paths.contains("/xsxk/elective/clazz/add"))
         }
     }
 

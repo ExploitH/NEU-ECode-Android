@@ -14,6 +14,7 @@ import com.neko.neuecode.data.remote.enrollment.EnrollmentSessionStore
 import com.neko.neuecode.data.remote.enrollment.EnrollmentTiming
 import com.neko.neuecode.data.remote.enrollment.EnrollmentTransportException
 import com.neko.neuecode.domain.enrollment.EnrollmentAction
+import com.neko.neuecode.domain.enrollment.EnrollmentBatchMode
 import com.neko.neuecode.domain.enrollment.EnrollmentCatalogPage
 import com.neko.neuecode.domain.enrollment.EnrollmentClassTypes
 import com.neko.neuecode.domain.enrollment.EnrollmentCourse
@@ -146,10 +147,11 @@ class EnrollmentRepository @Inject constructor(
     }
 
     /**
-     * 改权重（按油猴脚本 1.4.9 的流程）：
-     * del 撤回旧权重 → 等课程从已选消失 → refresh + clazz/list（先 clazzType，再 ALLKC）重新拿 secretVal
-     * → weightAdd 投新权重 → 轮询已选确认 TRQZ；投放失败/未确认时按原权重回滚。
-     * 不能跳过 del 直接 weightAdd：官网要求先把旧权重撤回，且撤回后 secretVal 会变。
+     * 改权重（对齐官网实际行为，参考脚本 1.4.9 的 changeCourseWeight）：
+     * del 撤回旧权重（官网会把这门课退选）→ 等它从已选消失 → 用 clazz/list 里的新 secretVal 走 clazz/add 把课选回去
+     * → 等已选出现 → 再取最新 secretVal 调 weightAdd → 轮询已选确认 TRQZ == 目标。
+     * 投放失败/未确认时按原权重走同一条「选上 + 投权重」路径回滚。
+     * 退选后直接 weightAdd 会被官网拒绝（“该教学班不可选”），所以中间必须有 add。
      */
     suspend fun changeWeight(clazzId: String, target: Int): EnrollmentOutcome {
         val session = sessionStore.current() ?: return EnrollmentOutcome.Failed("请先打开选课官网同步当前轮次")
@@ -161,13 +163,11 @@ class EnrollmentRepository @Inject constructor(
                 return EnrollmentOutcome.Failed("当前轮次或官网状态不允许调权")
             }
             val originalWeight = course.weight ?: 0
-            val source = delSource(course)
-
             val delFields = linkedMapOf(
                 "clazzType" to course.clazzType,
                 "clazzId" to course.clazzId,
                 "secretVal" to course.secretVal,
-                "source" to source,
+                "source" to delSource(course),
             )
             val delOutcome = retryTransient {
                 postAction(session, EnrollmentEndpoint.DEL, EnrollmentAction.WITHDRAW, delFields)
@@ -176,38 +176,40 @@ class EnrollmentRepository @Inject constructor(
                 return delOutcome
             }
             if (!awaitSelectedState(session, course.source, course.clazzId) { it == null }) {
-                return EnrollmentOutcome.Failed("撤回旧权重后，已选列表里仍能查到这门课，未继续投放（请刷新已选核对）")
+                return EnrollmentOutcome.Failed("撤回旧权重后，已选列表里仍能查到这门课，未继续操作（请刷新已选核对）")
             }
+            val granted = selectAndGrantWeight(session, course.clazzType, clazzId, target)
+            if (granted is EnrollmentOutcome.Success) {
+                return EnrollmentOutcome.Success("权重已改：${course.name} 从 $originalWeight 点改为 $target 点")
+            }
+            val rollback = selectAndGrantWeight(session, course.clazzType, clazzId, originalWeight)
+            return if (rollback is EnrollmentOutcome.Success) {
+                EnrollmentOutcome.Failed("${granted.message}；已按原权重 $originalWeight 回滚")
+            } else {
+                EnrollmentOutcome.Failed("${granted.message}；原权重 $originalWeight 回滚也未确认，请到官网核对")
+            }
+        } catch (error: EnrollmentSessionExpiredException) {
+            EnrollmentOutcome.SessionExpired(error.message ?: "选课登录态已失效")
+        } catch (error: EnrollmentNotOpenException) {
+            EnrollmentOutcome.NotOpen(error.message ?: "当前不在选课时段")
+        } catch (error: IOException) {
+            EnrollmentOutcome.Failed(error.message?.takeIf { it.isNotBlank() } ?: "网络异常，请稍后重试")
+        }
+    }
 
-            val fresh = resolveFreshCourse(session, course.clazzType, course.clazzId)
-                ?: return rollbackAfterFailedAdd(
-                    session, course, originalWeight,
-                    EnrollmentOutcome.Failed("刷新缓存后没在 ${course.clazzType}/ALLKC 里找到这门课，未继续投放"),
-                )
-
-            val addFields = linkedMapOf(
-                "clazzType" to fresh.clazzType,
-                "clazzId" to course.clazzId,
-                "secretVal" to fresh.secretVal,
-                "testClazzId" to fresh.testClazzId,
-                "weight" to target.toString(),
-            )
-            val addOutcome = retryTransient {
-                postAction(session, EnrollmentEndpoint.WEIGHT_ADD, EnrollmentAction.WEIGHT_ADD, addFields)
+    /** 给还不在已选里的课程投放权重：先选上，再投权重（撤回/退选后重新选回）。 */
+    suspend fun addWithWeight(course: EnrollmentCourse, target: Int): EnrollmentOutcome {
+        val session = sessionStore.current() ?: return EnrollmentOutcome.Failed("请先打开选课官网同步当前轮次")
+        if (session.meta.mode != EnrollmentBatchMode.WEIGHT) {
+            return EnrollmentOutcome.Failed("当前轮次不是权重模式，不能投权重")
+        }
+        return try {
+            val outcome = selectAndGrantWeight(session, course.clazzType, course.clazzId, target)
+            if (outcome is EnrollmentOutcome.Success) {
+                EnrollmentOutcome.Success("已选上并投放权重 ${target} 点：${course.name}")
+            } else {
+                outcome
             }
-            if (addOutcome !is EnrollmentOutcome.Success) {
-                return rollbackAfterFailedAdd(session, course, originalWeight, addOutcome)
-            }
-            val confirmed = awaitSelectedState(session, course.source, course.clazzId) {
-                it != null && it.weight == target
-            }
-            if (!confirmed) {
-                return rollbackAfterFailedAdd(
-                    session, course, originalWeight,
-                    EnrollmentOutcome.Failed("新权重 ${target} 点投放后，已选列表没有确认到该权重"),
-                )
-            }
-            EnrollmentOutcome.Success("权重已改：${course.name} 从 $originalWeight 点改为 $target 点")
         } catch (error: EnrollmentSessionExpiredException) {
             EnrollmentOutcome.SessionExpired(error.message ?: "选课登录态已失效")
         } catch (error: EnrollmentNotOpenException) {
@@ -254,6 +256,28 @@ class EnrollmentRepository @Inject constructor(
 
     // ---------------------------------------------------------------- 内部
 
+    /** 轮询三个已选接口，直到新选上的课程出现在已选里；返回它的记录（含 source，用来决定后续确认接口）。 */
+    private suspend fun awaitSelectedAppears(
+        session: EnrollmentSession,
+        clazzId: String,
+    ): EnrollmentSelectedCourse? {
+        val attempts = timing.confirmAttempts.coerceAtLeast(1)
+        repeat(attempts) { index ->
+            if (index > 0) delay(timing.pollIntervalMs)
+            try {
+                val found = loadSelected().firstOrNull { it.clazzId == clazzId }
+                if (found != null) return found
+            } catch (error: EnrollmentSessionExpiredException) {
+                throw error
+            } catch (error: EnrollmentNotOpenException) {
+                throw error
+            } catch (_: IOException) {
+                // 单次读取失败（局部 5xx/网络抖动）继续等下一轮
+            }
+        }
+        return null
+    }
+
     /** 轮询某个已选查询接口，直到课程状态满足 predicate（返回 false 表示超时）。 */
     private suspend fun awaitSelectedState(
         session: EnrollmentSession,
@@ -297,33 +321,57 @@ class EnrollmentRepository @Inject constructor(
         return null
     }
 
-    /** 新权重投放失败/未确认时按原权重回滚（脚本的 rollback 分支）。 */
-    private suspend fun rollbackAfterFailedAdd(
+    /**
+     * 把课程「选上 + 投权重」一条龙：不在已选里就先 refresh + clazz/list 拿新 secretVal → clazz/add →
+     * 等已选确认出现；然后重新取最新 secretVal → weightAdd → 轮询已选确认 TRQZ == target。
+     */
+    private suspend fun selectAndGrantWeight(
         session: EnrollmentSession,
-        course: EnrollmentSelectedCourse,
-        originalWeight: Int,
-        cause: EnrollmentOutcome,
+        clazzType: String,
+        clazzId: String,
+        target: Int,
     ): EnrollmentOutcome {
-        val fresh = runCatching { resolveFreshCourse(session, course.clazzType, course.clazzId) }.getOrNull()
-            ?: return EnrollmentOutcome.Failed("${cause.message}；原权重 $originalWeight 回滚也未确认，请到官网核对")
+        var selected = loadSelected().firstOrNull { it.clazzId == clazzId }
+        if (selected == null) {
+            val fresh = resolveFreshCourse(session, clazzType, clazzId)
+                ?: return EnrollmentOutcome.Failed("刷新缓存后没在课程列表里找到这门课，未提交选课")
+            val addFields = linkedMapOf(
+                "clazzType" to fresh.clazzType,
+                "clazzId" to clazzId,
+                "secretVal" to fresh.secretVal,
+            )
+            val addOutcome = retryTransient {
+                postAction(session, EnrollmentEndpoint.ADD, EnrollmentAction.SELECT, addFields)
+            }
+            if (addOutcome !is EnrollmentOutcome.Success && addOutcome !is EnrollmentOutcome.Enqueued) {
+                return addOutcome
+            }
+            // clazz/add 200 只是入队，要等已选接口真的出现这门课才能投权重。
+            selected = awaitSelectedAppears(session, clazzId)
+                ?: return EnrollmentOutcome.Failed("选课请求已提交，但已选列表里还没出现这门课，请到官网核对后再投权重")
+        }
+        val fresh2 = resolveFreshCourse(session, selected.clazzType.ifBlank { clazzType }, clazzId)
+            ?: return EnrollmentOutcome.Failed("课程已在已选里，但刷新缓存后没在课程列表里找到它，权重未投")
         val fields = linkedMapOf(
-            "clazzType" to fresh.clazzType,
-            "clazzId" to course.clazzId,
-            "secretVal" to fresh.secretVal,
-            "testClazzId" to fresh.testClazzId,
-            "weight" to originalWeight.toString(),
+            "clazzType" to fresh2.clazzType,
+            "clazzId" to clazzId,
+            "secretVal" to fresh2.secretVal,
+            "testClazzId" to fresh2.testClazzId,
+            "weight" to target.toString(),
         )
-        val rollback = runCatching {
-            retryTransient { postAction(session, EnrollmentEndpoint.WEIGHT_ADD, EnrollmentAction.WEIGHT_ADD, fields) }
-        }.getOrNull()
-        val confirmed = rollback is EnrollmentOutcome.Success &&
-            runCatching {
-                awaitSelectedState(session, course.source, course.clazzId) { it != null && it.weight == originalWeight }
-            }.getOrDefault(false)
+        val outcome = retryTransient {
+            postAction(session, EnrollmentEndpoint.WEIGHT_ADD, EnrollmentAction.WEIGHT_ADD, fields)
+        }
+        if (outcome !is EnrollmentOutcome.Success) {
+            return EnrollmentOutcome.Failed("投放权重未成功：${outcome.message}")
+        }
+        val confirmed = awaitSelectedState(session, selected.source, clazzId) {
+            it != null && it.weight == target
+        }
         return if (confirmed) {
-            EnrollmentOutcome.Failed("${cause.message}；已按原权重 $originalWeight 回滚")
+            EnrollmentOutcome.Success("权重已确认 $target 点")
         } else {
-            EnrollmentOutcome.Failed("${cause.message}；原权重 $originalWeight 回滚也未确认，请到官网核对")
+            EnrollmentOutcome.Failed("权重请求已接受，但没确认到 $target 点权重，请到官网核对")
         }
     }
 

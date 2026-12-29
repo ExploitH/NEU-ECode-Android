@@ -279,6 +279,16 @@ class EnrollmentViewModel @Inject constructor(
         runWrite(retried = false) { repository.changeWeight(course.clazzId, target) }
     }
 
+    /** 给课程列表里「还没选上」的课投权重：先选上再投权重（撤回/退选后重新选回）。 */
+    fun grantWeight(course: EnrollmentCourse, target: Int) {
+        val error = _uiState.value.budget.check(target, previousWeight = null)
+        if (error != null) {
+            _uiState.update { it.copy(outcome = EnrollmentOutcome.Failed(error)) }
+            return
+        }
+        runWrite(retried = false) { repository.addWithWeight(course, target) }
+    }
+
     fun withdrawWeight(course: EnrollmentSelectedCourse) {
         runWrite(retried = false) { repository.withdrawWeight(course.clazzId) }
     }
