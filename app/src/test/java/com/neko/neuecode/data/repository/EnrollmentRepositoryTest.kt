@@ -313,7 +313,7 @@ class EnrollmentRepositoryTest {
         }).use { fx ->
             val outcome = fx.repository.changeWeight("C1", 15)
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Failed)
-            assertTrue(outcome.message.contains("回滚"))
+            assertTrue(outcome.message.contains("已恢复原来的 10 点"))
             assertEquals(5, addCalls)
             // 回滚那次按原权重 10 投
             val rollbackBody = fx.bodies[fx.paths.lastIndexOf("/xsxk/elective/neu/clazz/weightAdd")]

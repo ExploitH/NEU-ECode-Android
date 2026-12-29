@@ -154,7 +154,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
                     return
                 }
                 statusText = if (uri.path?.contains("/elective/grablessons") == true) {
-                    "正在同步当前选课轮次"
+                    "正在读取选课轮次"
                 } else {
                     "请进入当前选课轮次并打开课程列表"
                 }
@@ -221,7 +221,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
             val snapshot = EnrollmentPortalSessionDecoder.decode(raw)
             when {
                 snapshot == null -> {
-                    statusText = "已到选课页面，但没有检测到登录态；点右上角刷新重新加载"
+                    statusText = "未检测到登录，请点右上角刷新"
                 }
                 // 会话已拿到但 termWeight 还没出来：等后面几次延迟再取，最后一次再没有也照常完成。
                 snapshot.hasSession -> if (snapshot.remainingWeight == null && !isLast) {
@@ -230,10 +230,10 @@ class EnrollmentPortalActivity : ComponentActivity() {
                     complete(snapshot)
                 }
                 snapshot.tokenPresent -> {
-                    statusText = "已登录，但还没进入选课轮次；请在页面里打开当前轮次"
+                    statusText = "请在页面中进入当前选课轮次"
                 }
                 else -> {
-                    statusText = "已到选课页面，但没有检测到登录态；点右上角刷新重新加载"
+                    statusText = "未检测到登录，请点右上角刷新"
                 }
             }
         }
@@ -242,7 +242,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
     private fun complete(snapshot: EnrollmentPortalSnapshot) {
         if (isCompleting) return
         isCompleting = true
-        statusText = "会话已同步，正在返回"
+        statusText = "登录成功，正在返回"
         lifecycleScope.launch {
             try {
                 EnrollmentPortalWeb.snapshotCookies(cookieStore)
@@ -251,7 +251,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
                 finish()
             } catch (_: Exception) {
                 isCompleting = false
-                statusText = "会话同步失败，请重新进入当前轮次"
+                statusText = "登录失败，请重新进入当前轮次"
             }
         }
     }
@@ -279,7 +279,7 @@ private fun EnrollmentPortalScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("同步选课会话") },
+                title = { Text("登录选课系统") },
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(Icons.Default.Close, contentDescription = "关闭")

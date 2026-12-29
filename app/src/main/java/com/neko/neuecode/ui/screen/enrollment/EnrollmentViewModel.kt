@@ -427,7 +427,7 @@ class EnrollmentViewModel @Inject constructor(
     fun refreshCacheAndReload() {
         val state = _uiState.value
         if (state.session == null || state.autoRefreshing || state.refreshingCache) return
-        _uiState.update { it.copy(refreshingCache = true, message = "正在刷新官网课程缓存…") }
+        _uiState.update { it.copy(refreshingCache = true, message = "正在刷新…") }
         readBlock(retry = { refreshCacheAndReload() }) {
             repository.refreshCache()
             val keyword = currentKeyword()
@@ -462,13 +462,13 @@ class EnrollmentViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         outsideWindow = true,
-                        message = error.message?.takeIf { text -> text.isNotBlank() } ?: "当前不在选课时段",
+                        message = error.message?.takeIf { text -> text.isNotBlank() } ?: "当前不在选课时间",
                     )
                 }
             } catch (error: IOException) {
                 clearLoadingFlags()
                 _uiState.update {
-                    it.copy(message = error.message?.takeIf { text -> text.isNotBlank() } ?: "请求失败，请检查网络后重试")
+                    it.copy(message = error.message?.takeIf { text -> text.isNotBlank() } ?: "网络连接失败，请重试")
                 }
             }
         }
@@ -491,7 +491,7 @@ class EnrollmentViewModel @Inject constructor(
             val outcome = repository.changeWeight(course.clazzId, target)
             if (outcome is EnrollmentOutcome.Success) {
                 bumpRemaining(previous - target)
-            } else if (outcome is EnrollmentOutcome.Failed && outcome.message.contains("回滚也未确认")) {
+            } else if (outcome is EnrollmentOutcome.Failed && outcome.message.contains(EnrollmentRepository.RESTORE_FAILED_MARK)) {
                 rememberPending(course.clazzId, course.name, course.clazzType, previous)
             }
             outcome
@@ -591,12 +591,12 @@ class EnrollmentViewModel @Inject constructor(
             } catch (error: EnrollmentNotOpenException) {
                 clearLoadingFlags()
                 _uiState.update {
-                    it.copy(outsideWindow = true, outcome = EnrollmentOutcome.NotOpen(error.message ?: "当前不在选课时段"))
+                    it.copy(outsideWindow = true, outcome = EnrollmentOutcome.NotOpen(error.message ?: "当前不在选课时间"))
                 }
             } catch (error: IOException) {
                 clearLoadingFlags()
                 _uiState.update {
-                    it.copy(outcome = EnrollmentOutcome.Failed(error.message?.takeIf { text -> text.isNotBlank() } ?: "网络异常，请稍后重试"))
+                    it.copy(outcome = EnrollmentOutcome.Failed(error.message?.takeIf { text -> text.isNotBlank() } ?: "网络连接失败，请重试"))
                 }
             }
         }
@@ -634,7 +634,7 @@ class EnrollmentViewModel @Inject constructor(
             it.copy(
                 autoRefreshing = true,
                 refreshRequest = it.refreshRequest + 1,
-                message = "选课登录态可能已变化，正在尝试自动刷新…",
+                message = "正在重新连接选课系统…",
             )
         }
         return AuthRefreshDecision.SCHEDULED
@@ -649,9 +649,9 @@ class EnrollmentViewModel @Inject constructor(
         repository.clearSession()
         val reason = detail?.trim()?.takeIf { it.isNotBlank() && it.length <= 80 }
         val text = if (reason != null) {
-            "选课登录态已失效（$reason），请打开选课官网重新同步。"
+            "登录已过期，请重新登录选课系统"
         } else {
-            "选课登录态已失效，请打开选课官网重新同步。"
+            "登录已过期，请重新登录选课系统"
         }
         _uiState.update {
             it.copy(
@@ -696,13 +696,13 @@ class EnrollmentViewModel @Inject constructor(
                 snapshot != null && snapshot.tokenPresent -> {
                     // 已登录但没有可用轮次：这是未到选课时段/没进轮次，不是登录态失效。
                     repository.clearSession()
-                    val text = "官网已登录，但当前没有可用的选课轮次（可能不在选课时段）。"
+                    val text = "当前没有开放的选课轮次"
                     finishProbeFailure(text, message = text)
                     _uiState.update { it.copy(session = null, outsideWindow = true) }
                 }
                 else -> {
                     repository.clearSession()
-                    finishProbeFailure("选课登录态已失效，请打开选课官网重新同步。", message = "选课登录态已失效，请打开选课官网重新同步。")
+                    finishProbeFailure("登录已过期，请重新登录选课系统", message = "登录已过期，请重新登录选课系统")
                     _uiState.update { it.copy(session = null, outsideWindow = false) }
                 }
             }

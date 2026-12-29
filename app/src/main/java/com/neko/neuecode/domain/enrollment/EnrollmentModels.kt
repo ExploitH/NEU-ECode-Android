@@ -206,7 +206,7 @@ data class EnrollmentWeightBudget(
         val allocatable = allocatable ?: return null
         val nextAssigned = assigned - (previousWeight ?: 0) + target
         if (nextAssigned > allocatable) {
-            return "超出可分配权重：可分配 $allocatable，改后合计 $nextAssigned"
+            return "剩余权重不够，这门课最多可投 ${allocatable - (assigned - (previousWeight ?: 0))} 点"
         }
         return null
     }

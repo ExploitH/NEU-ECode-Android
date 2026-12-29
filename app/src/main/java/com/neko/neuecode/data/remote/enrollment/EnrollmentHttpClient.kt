@@ -91,7 +91,7 @@ class EnrollmentHttpClient(
                     !response.isSuccessful -> EnrollmentHttpResponse(response.code, text)
                     !contentType.contains("json", ignoreCase = true) -> throw EnrollmentSessionExpiredException(
                         EnrollmentSessionSignal.HTML_RESPONSE,
-                        "选课接口返回了网页而不是数据，登录态可能已变化",
+                        "登录已过期",
                     )
                     else -> EnrollmentHttpResponse(response.code, text)
                 }

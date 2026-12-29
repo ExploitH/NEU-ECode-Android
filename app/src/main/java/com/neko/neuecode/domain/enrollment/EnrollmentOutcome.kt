@@ -75,22 +75,22 @@ object EnrollmentResponseClassifier {
         val msg = message.trim()
 
         // 1. 未开放优先于一切「像掉线」的判断。
-        if (containsAny(msg, NOT_OPEN)) return EnrollmentOutcome.NotOpen(msg.ifBlank { "当前不在选课时段" })
+        if (containsAny(msg, NOT_OPEN)) return EnrollmentOutcome.NotOpen(msg.ifBlank { "当前不在选课时间" })
 
         // 2. 明确的登录失效信号。
         if (containsAny(msg, SESSION)) {
             return EnrollmentOutcome.SessionExpired(msg)
         }
         if (httpCode == 401 || httpCode == 403 || code == 401 || code == 402 || code == 403) {
-            return EnrollmentOutcome.SessionExpired(msg.ifBlank { "选课登录态已失效，请重新进入选课系统" })
+            return EnrollmentOutcome.SessionExpired(msg.ifBlank { "登录已过期，请重新登录" })
         }
 
         // 3. 限流 / 人工确认。
         if (httpCode == 429 || code == 429 || containsAny(msg, RATE)) {
-            return EnrollmentOutcome.RateLimited(msg.ifBlank { "操作过于频繁，请稍后重试" })
+            return EnrollmentOutcome.RateLimited(msg.ifBlank { "操作太频繁，请稍后再试" })
         }
         if (code == 301) {
-            return EnrollmentOutcome.NeedsConfirm(msg.ifBlank { "需要到选课官网人工确认" })
+            return EnrollmentOutcome.NeedsConfirm(msg.ifBlank { "需要在选课官网中确认" })
         }
 
         // 4. 读接口成功。
@@ -106,11 +106,11 @@ object EnrollmentResponseClassifier {
                 }
             }
             EnrollmentAction.WEIGHT_ADD -> {
-                if (code == 200) return EnrollmentOutcome.Success(msg.ifBlank { "权重请求已接受" })
+                if (code == 200) return EnrollmentOutcome.Success(msg.ifBlank { "已提交" })
             }
             EnrollmentAction.WITHDRAW -> {
                 if (containsAny(msg, WITHDRAWN)) return EnrollmentOutcome.AlreadyWithdrawn(msg)
-                if (code == 200) return EnrollmentOutcome.Success(msg.ifBlank { "撤回请求已接受" })
+                if (code == 200) return EnrollmentOutcome.Success(msg.ifBlank { "已提交" })
             }
             EnrollmentAction.READ -> Unit
         }
@@ -118,11 +118,11 @@ object EnrollmentResponseClassifier {
         if (containsAny(msg, FULL)) return EnrollmentOutcome.Full(msg.ifBlank { "名额已满" })
         if (containsAny(msg, FAILED)) return EnrollmentOutcome.Failed(msg)
         if (httpCode in 500..599 || code == 500 || code == 502 || code == 503 || code == 504 || containsAny(msg, RETRY)) {
-            return EnrollmentOutcome.Retryable(msg.ifBlank { "官网服务繁忙，请稍后重试" })
+            return EnrollmentOutcome.Retryable(msg.ifBlank { "选课系统繁忙，请稍后再试" })
         }
         return when (action) {
-            EnrollmentAction.SELECT -> EnrollmentOutcome.Unrecognized(msg.ifBlank { "官网返回了未识别的结果" })
-            else -> EnrollmentOutcome.Failed(msg.ifBlank { "操作未成功" })
+            EnrollmentAction.SELECT -> EnrollmentOutcome.Unrecognized(msg.ifBlank { "结果未知，请在选课官网中核对" })
+            else -> EnrollmentOutcome.Failed(msg.ifBlank { "操作失败" })
         }
     }
 
