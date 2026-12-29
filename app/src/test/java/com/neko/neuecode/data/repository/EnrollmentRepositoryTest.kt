@@ -60,6 +60,7 @@ class EnrollmentRepositoryTest {
                     path == "/xsxk/elective/refresh" -> json("""{"code":200,"msg":"ok"}""")
                     path == "/xsxk/elective/neu/clazz/weightAdd" -> {
                         weighted = weightedAfterAdd
+                        withdrawn = false
                         json("""{"code":200,"msg":"操作成功"}""")
                     }
                     path == "/xsxk/elective/neu/clazz/del" -> {
@@ -172,12 +173,24 @@ class EnrollmentRepositoryTest {
     }
 
     @Test
-    fun changeWeight_refreshesReadsFreshParamsThenConfirmsNewWeight() = runBlocking {
-        fixture(weightedAfterAdd = true).use { fx ->
+    fun changeWeight_withdrawsFirstThenUsesFreshSecretFromListAndConfirms() = runBlocking {
+        fixture(weightedAfterAdd = true, withdrawnAfterDel = true).use { fx ->
             val outcome = fx.repository.changeWeight("C1", 15)
             assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Success)
-            assertTrue(fx.paths.indexOf("/xsxk/elective/refresh") < fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd"))
+            val delIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/del")
             val addIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
+            assertTrue("del must run before weightAdd", delIndex in 1 until addIndex)
+
+            val delBody = fx.bodies[delIndex]
+            assertTrue(delBody.contains("clazzType=XGKC"))
+            assertTrue(delBody.contains("clazzId=C1"))
+            assertTrue(delBody.contains("secretVal=S1"))
+            assertTrue(delBody.contains("source=xgxkyx"))
+
+            // 撤回之后必须 refresh + 翻课程列表重新取 secretVal
+            val listBetween = (delIndex + 1 until addIndex).any { fx.paths[it] == "/xsxk/elective/clazz/list" }
+            assertTrue("list refresh must happen between del and weightAdd", listBetween)
+
             val body = fx.bodies[addIndex]
             assertTrue(body.contains("clazzType=XGKC"))
             assertTrue(body.contains("secretVal=S1"))
@@ -189,16 +202,34 @@ class EnrollmentRepositoryTest {
     }
 
     @Test
-    fun changeWeight_needsConfirm_doesNotPollSelected() = runBlocking {
-        fixture(extra = { path ->
-            if (path == "/xsxk/elective/neu/clazz/weightAdd") {
+    fun changeWeight_needsConfirmOnWithdraw_stopsBeforeWeightAdd() = runBlocking {
+        fixture(withdrawnAfterDel = true, extra = { path ->
+            if (path == "/xsxk/elective/neu/clazz/del") {
                 json("""{"code":301,"msg":"请到官网确认"}""")
             } else null
         }).use { fx ->
             val outcome = fx.repository.changeWeight("C1", 15)
             assertTrue(outcome is EnrollmentOutcome.NeedsConfirm)
-            val addIndex = fx.paths.indexOf("/xsxk/elective/neu/clazz/weightAdd")
-            assertEquals(addIndex, fx.paths.lastIndex)
+            assertFalse(fx.paths.contains("/xsxk/elective/neu/clazz/weightAdd"))
+        }
+    }
+
+    @Test
+    fun changeWeight_whenAddKeepsFailing_rollsBackToOriginalWeight() = runBlocking {
+        var addCalls = 0
+        fixture(weightedAfterAdd = false, withdrawnAfterDel = true, extra = { path ->
+            if (path == "/xsxk/elective/neu/clazz/weightAdd") {
+                addCalls++
+                if (addCalls <= 2) json("""{"code":500,"msg":"系统繁忙"}""") else null
+            } else null
+        }).use { fx ->
+            val outcome = fx.repository.changeWeight("C1", 15)
+            assertTrue("got ${outcome.message}", outcome is EnrollmentOutcome.Failed)
+            assertTrue(outcome.message.contains("回滚"))
+            assertEquals(3, addCalls)
+            // 回滚那次按原权重 10 投
+            val rollbackBody = fx.bodies[fx.paths.lastIndexOf("/xsxk/elective/neu/clazz/weightAdd")]
+            assertTrue(rollbackBody.contains("weight=10"))
         }
     }
 

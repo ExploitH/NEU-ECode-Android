@@ -785,7 +785,7 @@ private fun WeightDialog(
                     )
                 }
                 Text(
-                    "提交后会先刷新缓存并读取最新参数，再投放权重并回读确认。",
+                    "提交后会先撤回旧权重、刷新缓存从课程列表拿最新参数，再重投新权重并回读确认；中途失败会按原权重回滚。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
