@@ -1,5 +1,7 @@
 package com.neko.neuecode.ui.screen.enrollment
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -138,13 +140,7 @@ fun EnrollmentScreen(
     var introPassed by rememberSaveable { mutableStateOf(false) }
     var batchOpen by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val quietOutcome = state.outcome?.takeIf { it.isQuiet }
-    LaunchedEffect(quietOutcome) {
-        val outcome = quietOutcome ?: return@LaunchedEffect
-        // 成功不弹「知道了」对话框：底部提示几秒自己消失。失败/回滚/需确认仍走对话框。
-        viewModel.dismissOutcome()
-        snackbar.showSnackbar(outcome.message.ifBlank { if (outcome is EnrollmentOutcome.AlreadyWithdrawn) "已撤回" else "操作成功" })
-    }
+    QuietOutcomeSnackbar(outcome = state.outcome, host = snackbar, onConsumed = viewModel::dismissOutcome)
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -1520,5 +1516,23 @@ private fun formatSpan(ms: Long): String {
         hours > 0 -> "$hours 小时 $mins 分"
         mins > 0 -> "$mins 分钟"
         else -> "不到 1 分钟"
+    }
+}
+
+/**
+ * 成功不弹「知道了」对话框：底部提示几秒自己消失。失败/回滚/需确认仍走对话框。
+ *
+ * 提示必须放在不随 outcome 变化而取消的作用域里显示：onConsumed 会把 outcome 清空，
+ * 如果在以 outcome 为 key 的 LaunchedEffect 里 showSnackbar，下一帧 key 变了，提示还没出来就被取消（test18–24 的成功提示全没了）。
+ */
+@Composable
+internal fun QuietOutcomeSnackbar(outcome: EnrollmentOutcome?, host: SnackbarHostState, onConsumed: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val quiet = outcome?.takeIf { it.isQuiet }
+    LaunchedEffect(quiet) {
+        val shown = quiet ?: return@LaunchedEffect
+        val text = shown.message.ifBlank { if (shown is EnrollmentOutcome.AlreadyWithdrawn) "已撤回" else "操作成功" }
+        scope.launch { host.showSnackbar(text) }
+        onConsumed()
     }
 }
