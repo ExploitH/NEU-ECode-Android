@@ -48,20 +48,16 @@ class EnrollmentRepository @Inject constructor(
 
     // ---------------------------------------------------------------- 读接口
 
-    /** 刷新官网课程缓存；失败按文档降级为继续读列表（会话失效与未开放仍然抛出）。 */
+    /**
+     * 刷新官网课程缓存。跟脚本 refreshElectiveCache 一致：刷新本身失败（限流/5xx/业务码非 200/跳转）只当降级，
+     * 不在这里判登录失效——紧接着的列表/已选请求才是会话状态的真判定。
+     */
     suspend fun refreshCache() {
         val session = sessionStore.current() ?: return
-        val res = http.post(EnrollmentEndpoint.REFRESH, session.headers, EnrollmentRequestBody.Json())
-        if (res.httpCode == 429 || res.httpCode in 500..599) return
-        val env = runCatching { EnrollmentPayloadParser.envelope(res.body) }.getOrNull() ?: return
-        if (env.code != 200) {
-            when (val outcome = EnrollmentResponseClassifier.classify(EnrollmentAction.READ, res.httpCode, env.code, env.message)) {
-                is EnrollmentOutcome.SessionExpired -> throw EnrollmentSessionExpiredException(
-                    EnrollmentSessionSignal.BUSINESS_MESSAGE, outcome.message,
-                )
-                is EnrollmentOutcome.NotOpen -> throw EnrollmentNotOpenException(outcome.message)
-                else -> Unit
-            }
+        try {
+            http.post(EnrollmentEndpoint.REFRESH, session.headers, EnrollmentRequestBody.Json())
+        } catch (_: IOException) {
+            // 刷新失败只当降级（脚本 refreshElectiveCache 同款），真正的会话判定交给后续列表/已选请求。
         }
     }
 
@@ -96,10 +92,14 @@ class EnrollmentRepository @Inject constructor(
         for (source in EnrollmentSelectedSource.entries) {
             try {
                 val env = postJson(session, endpointFor(source), EnrollmentRequestBody.Json())
-                EnrollmentPayloadParser.parseSelected(env.data, source).forEach { course ->
-                    val existing = merged[course.clazzId]
-                    merged[course.clazzId] = if (existing == null) course
-                    else EnrollmentPayloadParser.preferSelected(existing, course)
+                EnrollmentPayloadParser.parseSelected(env.data, source, session.meta.batchId).forEach { course ->
+                    // 脚本 selectedKey = batchId\0clazzType\0clazzId；重复时优先保留可调权重的那条。
+                    val key = selectedKey(course)
+                    val existing = merged[key]
+                    val candidateEditable = course.weightEditable(session.meta)
+                    if (existing == null || (!existing.weightEditable(session.meta) && candidateEditable)) {
+                        merged[key] = course
+                    }
                 }
                 successes++
             } catch (error: EnrollmentSessionExpiredException) {
@@ -117,8 +117,20 @@ class EnrollmentRepository @Inject constructor(
             notOpenFailure?.let { throw it }
             if (lastFailure != null) throw lastFailure
         }
-        return merged.values.toList()
+        return merged.values.sortedWith(
+            compareByDescending<EnrollmentSelectedCourse> { it.weightEditable(session.meta) }
+                .thenBy { it.source.ordinal }
+                .thenBy { it.name },
+        )
     }
+
+    private fun selectedKey(course: EnrollmentSelectedCourse): String =
+        course.batchId + '\u0000' + course.clazzType + '\u0000' + course.clazzId
+
+    /** del 的 source 参数跟脚本一样按「已选来源」给：XGXKYX(校公选课) → xgxkyx，其余 → fakcyx。 */
+    private fun delSource(course: EnrollmentSelectedCourse): String =
+        if (course.source == EnrollmentSelectedSource.GENERAL) "xgxkyx" else "fakcyx"
+
 
     // ---------------------------------------------------------------- 写接口
 
@@ -149,7 +161,7 @@ class EnrollmentRepository @Inject constructor(
                 return EnrollmentOutcome.Failed("当前轮次或官网状态不允许调权")
             }
             val originalWeight = course.weight ?: 0
-            val source = if (course.clazzType.equals("XGKC", ignoreCase = true)) "xgxkyx" else "fakcyx"
+            val source = delSource(course)
 
             val delFields = linkedMapOf(
                 "clazzType" to course.clazzType,
@@ -215,7 +227,7 @@ class EnrollmentRepository @Inject constructor(
             if (!fresh.weightEditable(session.meta)) {
                 return EnrollmentOutcome.Failed("当前轮次或官网状态不允许撤回")
             }
-            val source = if (fresh.clazzType.equals("XGKC", ignoreCase = true)) "xgxkyx" else "fakcyx"
+            val source = delSource(fresh)
             val fields = linkedMapOf(
                 "clazzType" to fresh.clazzType,
                 "clazzId" to fresh.clazzId,

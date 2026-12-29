@@ -70,8 +70,8 @@ class EnrollmentRepositoryTest {
                     path == "/xsxk/elective/clazz/add" -> json("""{"code":200,"msg":"已进入选课队列"}""")
                     path == "/xsxk/volunteer/xgxk/select" && failGeneralSelected ->
                         MockResponse().setResponseCode(500).setBody("boom")
-                    path == "/xsxk/volunteer/select" ||
-                        path == "/xsxk/volunteer/xgxk/select" ||
+                    path == "/xsxk/volunteer/select" -> json("""{"code":200,"data":[]}""")
+                    path == "/xsxk/volunteer/xgxk/select" ||
                         path == "/xsxk/elective/select" -> json(selectedBody(weighted, withdrawn))
                     path == "/xsxk/elective/clazz/list" ->
                         json("""{"code":200,"data":{"total":1,"rows":[{"JXBID":"C1","KCM":"电影鉴赏","SKJS":"张三","teachingClassType":"XGKC","QZXKRS":3,"KRL":50,"secretVal":"S1"}]}}""")
@@ -132,6 +132,25 @@ class EnrollmentRepositoryTest {
             assertEquals(1, list.size)
             assertEquals(10, list.single().weight)
             assertTrue(fx.paths.contains("/xsxk/volunteer/xgxk/select"))
+        }
+    }
+
+    @Test
+    fun loadSelected_prefersEditableDuplicate_andFallsBackToQueriedBatchId() = runBlocking {
+        fixture(extra = { path ->
+            if (path == "/xsxk/volunteer/select") {
+                // 缺 secretVal/TRQZ 的同一门课：不可调权重
+                json("""{"code":200,"data":[{"JXBID":"C1","KCM":"电影鉴赏","teachingClassType":"XGKC","TRQZ":10}]}""")
+            } else null
+        }).use { fx ->
+            val list = fx.repository.loadSelected()
+            assertEquals(1, list.size)
+            assertEquals(EnrollmentSelectedSource.GENERAL, list.single().source)
+            assertTrue(list.single().secretVal.isNotBlank())
+            // 节点没带 electiveBatchCode → 用请求的 batchId 兜底，否则整片不可调权重
+            assertTrue(list.single().weightEditable(EnrollmentSessionMeta(
+                batchId = "B1", batchName = "", mode = EnrollmentBatchMode.WEIGHT,
+            )))
         }
     }
 
@@ -197,7 +216,7 @@ class EnrollmentRepositoryTest {
             assertTrue(body.contains("testClazzId="))
             assertTrue(body.contains("weight=15"))
             assertFalse(body.contains("batchId"))
-            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/select") > addIndex)
+            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > addIndex)
         }
     }
 
@@ -243,7 +262,7 @@ class EnrollmentRepositoryTest {
             val body = fx.bodies[delIndex]
             assertTrue(body.contains("clazzId=C1"))
             assertTrue(body.contains("source=xgxkyx"))
-            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/select") > delIndex)
+            assertTrue(fx.paths.lastIndexOf("/xsxk/volunteer/xgxk/select") > delIndex)
         }
     }
 }

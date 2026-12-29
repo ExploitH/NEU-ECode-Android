@@ -126,6 +126,26 @@ class EnrollmentPayloadParserTest {
     }
 
     @Test
+    fun parseSelected_usesQueriedBatchIdWhenNodeHasNoBatch() {
+        val raw = """{"data":[{"JXBID":"C3","KCM":"羽毛球","TRQZ":12,"teachingClassType":"XGKC","secretVal":"SV"}]}"""
+        val list = EnrollmentPayloadParser.parseSelected(
+            EnrollmentPayloadParser.envelope(raw).data,
+            EnrollmentSelectedSource.GENERAL,
+            fallbackBatchId = "B9",
+        )
+        assertEquals("B9", list.single().batchId)
+        assertTrue(
+            list.single().weightEditable(
+                com.neko.neuecode.domain.enrollment.EnrollmentSessionMeta(
+                    batchId = "B9",
+                    batchName = "",
+                    mode = com.neko.neuecode.domain.enrollment.EnrollmentBatchMode.WEIGHT,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun preferSelected_keepsRecordWithWeightParams() {
         val bare = EnrollmentPayloadParser.parseSelected(
             """{"data":[{"JXBID":"C1","KCM":"课"}]}""".let(EnrollmentPayloadParser::envelope).data,

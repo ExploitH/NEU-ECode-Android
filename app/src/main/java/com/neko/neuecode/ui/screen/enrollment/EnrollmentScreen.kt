@@ -536,7 +536,7 @@ private fun SelectedTab(
             ) {
                 Text("权重余额", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("已投 ${budget.assigned}", style = MaterialTheme.typography.bodyMedium)
+                    Text("可调已投 ${budget.assigned}", style = MaterialTheme.typography.bodyMedium)
                     Text(
                         if (budget.remaining != null) "剩余 ${budget.remaining}" else "剩余未知",
                         style = MaterialTheme.typography.bodyMedium,

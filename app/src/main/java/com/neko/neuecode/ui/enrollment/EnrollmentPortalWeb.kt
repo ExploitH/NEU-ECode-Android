@@ -148,9 +148,13 @@ internal object EnrollmentPortalWeb {
             const weightNum = Number(weightRaw);
             const remainingWeight = (weightRaw !== null && weightRaw !== undefined && weightRaw !== '' &&
               Number.isFinite(weightNum) && weightNum >= 0) ? Math.floor(weightNum) : null;
-            const loggedIn = Boolean(profile?.isLogined || window.loginVue?.isLogined || batch || grab?.lcParam);
+            // 与脚本 isExplicitlyLoggedOut 一致：loginVue 明确 isLogined === false 就是已退出；
+            // sessionStorage 里残留的旧 currentBatch（storedBatch）不能算已登录。
+            const explicitlyLoggedOut = Boolean(profile && profile.isLogined === false) ||
+              Boolean(window.loginVue && window.loginVue.isLogined === false);
+            const loggedIn = Boolean(token && batchId) && !explicitlyLoggedOut;
             return JSON.stringify({
-              ok: Boolean(token && batchId),
+              ok: Boolean(token && batchId) && !explicitlyLoggedOut,
               authorization: token,
               batchId,
               batchName: text(batch?.name),
@@ -159,7 +163,8 @@ internal object EnrollmentPortalWeb {
               campus: text(grab?.currentCampus?.code),
               classTypes,
               remainingWeight,
-              loggedIn
+              loggedIn,
+              loggedOut: explicitlyLoggedOut
             });
           } catch (e) {
             return JSON.stringify({ ok: false, error: true });

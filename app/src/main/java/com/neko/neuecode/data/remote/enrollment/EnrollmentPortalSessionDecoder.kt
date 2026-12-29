@@ -27,7 +27,8 @@ object EnrollmentPortalSessionDecoder {
             val authorization = root.string("authorization")
             val batchId = root.string("batchId")
             val loggedIn = root.bool("loggedIn")
-            if (authorization.isBlank() && batchId.isBlank() && !loggedIn) return null
+            val loggedOut = root.bool("loggedOut")
+            if (authorization.isBlank() && batchId.isBlank() && !loggedIn && !loggedOut) return null
             EnrollmentPortalSnapshot(
                 authorization = authorization,
                 batchId = batchId,
@@ -44,6 +45,7 @@ object EnrollmentPortalSessionDecoder {
                 }.distinctBy { it.code },
                 remainingWeight = root.intOrNull("remainingWeight"),
                 loggedIn = loggedIn,
+                loggedOut = loggedOut,
             )
         }.getOrNull()
     }

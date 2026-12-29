@@ -55,11 +55,18 @@ data class EnrollmentUiState(
     val busy: Boolean
         get() = loadingCourses || loadingMore || loadingSelected || refreshingCache || writing || autoRefreshing
 
+    /** 脚本 getWeightBudgetState：总额 = 「可调权重」的已选课已投合计 + 页面剩余权重，非本轮次/不可调的课不计。 */
     val budget: EnrollmentWeightBudget
-        get() = EnrollmentWeightBudget(
-            assigned = selected.sumOf { it.weight ?: 0 },
-            remaining = session?.remainingWeight,
-        )
+        get() {
+            val meta = session
+            val editableWeight = if (meta == null) 0 else {
+                selected.filter { it.weightEditable(meta) }.sumOf { it.weight ?: 0 }
+            }
+            return EnrollmentWeightBudget(
+                assigned = editableWeight,
+                remaining = session?.remainingWeight,
+            )
+        }
 
     val visibleCourses: List<EnrollmentCourse>
         get() {

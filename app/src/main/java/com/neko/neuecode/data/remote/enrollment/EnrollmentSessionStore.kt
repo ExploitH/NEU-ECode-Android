@@ -26,8 +26,10 @@ data class EnrollmentPortalSnapshot(
     val classTypes: List<EnrollmentClassType> = emptyList(),
     val remainingWeight: Int? = null,
     val loggedIn: Boolean = false,
+    /** 选课页 loginVue 明确 isLogined === false（脚本 isExplicitlyLoggedOut）。 */
+    val loggedOut: Boolean = false,
 ) {
-    val tokenPresent: Boolean get() = authorization.isNotBlank()
+    val tokenPresent: Boolean get() = authorization.isNotBlank() && !loggedOut
     val batchPresent: Boolean get() = batchId.isNotBlank()
     val hasSession: Boolean get() = tokenPresent && batchPresent
 

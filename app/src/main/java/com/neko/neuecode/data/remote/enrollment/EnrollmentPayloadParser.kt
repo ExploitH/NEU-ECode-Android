@@ -58,10 +58,11 @@ internal object EnrollmentPayloadParser {
     fun parseSelected(
         data: JsonElement?,
         source: EnrollmentSelectedSource,
+        fallbackBatchId: String = "",
     ): List<EnrollmentSelectedCourse> {
         val output = mutableListOf<EnrollmentSelectedCourse>()
         if (data != null) {
-            collectSelected(data, SelectedInherited(source = source), output)
+            collectSelected(data, SelectedInherited(source = source), fallbackBatchId, output)
         }
         return output.distinctBy { it.clazzId }
     }
@@ -179,10 +180,11 @@ internal object EnrollmentPayloadParser {
     private fun collectSelected(
         element: JsonElement,
         inherited: SelectedInherited,
+        fallbackBatchId: String,
         output: MutableList<EnrollmentSelectedCourse>,
     ) {
         when {
-            element.isJsonArray -> element.asJsonArray.forEach { collectSelected(it, inherited, output) }
+            element.isJsonArray -> element.asJsonArray.forEach { collectSelected(it, inherited, fallbackBatchId, output) }
             !element.isJsonObject -> Unit
             else -> {
                 val item = element.asJsonObject
@@ -216,14 +218,15 @@ internal object EnrollmentPayloadParser {
                         weight = context.weight,
                         bidCount = context.bidCount,
                         capacity = context.capacity,
-                        batchId = context.batchId,
+                        // 官网节点没带批次时，脚本用查询时上下文/请求的 batchId 兜底；否则可编辑判定会整片失败。
+                        batchId = context.batchId.ifBlank { fallbackBatchId },
                         testClazzId = context.testClazzId,
                         secretVal = context.secretVal,
                     )
                 }
                 item.entrySet().forEach { (key, child) ->
                     if (key != "secretVal" && key != "SECRETVAL" && key != "secretValue") {
-                        collectSelected(child, context, output)
+                        collectSelected(child, context, fallbackBatchId, output)
                     }
                 }
             }
