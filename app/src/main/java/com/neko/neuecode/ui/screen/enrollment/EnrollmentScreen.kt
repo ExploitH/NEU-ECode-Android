@@ -83,6 +83,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -1298,9 +1301,15 @@ private fun OutcomeDialog(outcome: EnrollmentOutcome, onDismiss: () -> Unit) {
 private val EnrollmentOutcome.isQuiet: Boolean
     get() = this is EnrollmentOutcome.Success || this is EnrollmentOutcome.AlreadyWithdrawn
 
-/** 「投注人数 17 / 容量 10 · 超额」：超额标红，快满（≥ 80%）标橙。 */
+/** 「投注人数 17 / 容量 10 · 超额」：超额标红，快满（≥ 80%）标橙。一段文字，窄屏自动换行。 */
 @Composable
-private fun BidLine(bidCount: Int?, capacity: Int?, extra: List<String> = emptyList(), extraFirst: Boolean = false) {
+internal fun BidLine(
+    bidCount: Int?,
+    capacity: Int?,
+    extra: List<String> = emptyList(),
+    extraFirst: Boolean = false,
+    small: Boolean = false,
+) {
     val cap = capacity?.takeIf { it > 0 }
     val over = bidCount != null && cap != null && bidCount > cap
     val near = !over && bidCount != null && cap != null && bidCount * 5 >= cap * 4
@@ -1309,29 +1318,31 @@ private fun BidLine(bidCount: Int?, capacity: Int?, extra: List<String> = emptyL
         capacity?.let { if (isNotEmpty()) append(" / "); append("容量 $it") }
         if (over) append(" · 超额")
     }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val bidColor = when {
         over -> MaterialTheme.colorScheme.error
         near -> Color(0xFFE08A00)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> muted
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        val rest = extra.filter { it.isNotBlank() }.joinToString(" · ")
+    val rest = extra.filter { it.isNotBlank() }.joinToString(" · ")
+    if (bid.isBlank() && rest.isBlank()) return
+    val text = buildAnnotatedString {
         if (extraFirst && rest.isNotBlank()) {
-            Text(rest, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (bid.isNotBlank()) Text("·", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            append(rest)
+            if (bid.isNotBlank()) append(" · ")
         }
         if (bid.isNotBlank()) {
-            Text(
-                bid,
-                style = MaterialTheme.typography.bodyMedium,
-                color = bidColor,
-                fontWeight = if (over || near) FontWeight.SemiBold else FontWeight.Normal,
-            )
+            withStyle(
+                SpanStyle(color = bidColor, fontWeight = if (over || near) FontWeight.SemiBold else FontWeight.Normal),
+            ) { append(bid) }
         }
-        if (!extraFirst && rest.isNotBlank()) {
-            Text("· $rest", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        if (!extraFirst && rest.isNotBlank()) append(if (bid.isNotBlank()) " · $rest" else rest)
     }
+    Text(
+        text,
+        style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+        color = muted,
+    )
 }
 
 @Composable

@@ -377,6 +377,7 @@ class EnrollmentViewModel @Inject constructor(
         readBlock(retry = { loadCatalog(reset = true) }) {
             val keyword = currentKeyword()
             val page = repository.loadCatalog(_uiState.value.classType, 1, keyword = keyword)
+            rememberStats(page.courses)
             servedKeyword = keyword
             val type = _uiState.value.classType
             _uiState.update {
@@ -405,6 +406,7 @@ class EnrollmentViewModel @Inject constructor(
         readBlock(retry = { loadMore() }) {
             val nextPage = _uiState.value.page + 1
             val page = repository.loadCatalog(_uiState.value.classType, nextPage, keyword = currentKeyword())
+            rememberStats(page.courses)
             _uiState.update { current ->
                 current.copy(
                     loadingMore = false,
@@ -430,10 +432,64 @@ class EnrollmentViewModel @Inject constructor(
                 if (cleared) recentStore.clear()
                 state.copy(
                     loadingSelected = false,
-                    selected = list,
+                    selected = withStats(list),
                     selectedLoaded = true,
                     pendingReadd = if (cleared) null else pending,
                 )
+            }
+            fillMissingStats()
+        }
+    }
+
+    /**
+     * 已选接口不一定带投注人数/容量：用课程列表里读到过的同一门课补上。
+     * 已选接口自己有值时以它为准。
+     */
+    private val statsById = mutableMapOf<String, Pair<Int?, Int?>>()
+    private var statsFillJob: Job? = null
+
+    private fun rememberStats(courses: List<EnrollmentCourse>) {
+        var changed = false
+        courses.forEach { course ->
+            if (course.bidCount != null || course.capacity != null) {
+                statsById[course.clazzId] = course.bidCount to course.capacity
+                changed = true
+            }
+        }
+        if (changed) _uiState.update { it.copy(selected = withStats(it.selected)) }
+    }
+
+    private fun withStats(list: List<EnrollmentSelectedCourse>): List<EnrollmentSelectedCourse> = list.map { course ->
+        val (bids, cap) = statsById[course.clazzId] ?: return@map course
+        if (course.bidCount != null && course.capacity != null) course
+        else course.copy(bidCount = course.bidCount ?: bids, capacity = course.capacity ?: cap)
+    }
+
+    /**
+     * 还缺数据的当前轮次已选课：按它们的分类去读课程列表（只读），每类最多 3 页。
+     * 写操作进行中不读，免得与改权重的请求挤在一起；失败就算了，不提示。
+     */
+    private fun fillMissingStats() {
+        val state = _uiState.value
+        if (state.writing || state.batchRun?.finished == false || statsFillJob?.isActive == true) return
+        val missing = state.editableSelected.filter { it.bidCount == null || it.capacity == null }
+        if (missing.isEmpty()) return
+        statsFillJob = viewModelScope.launch {
+            try {
+                for ((type, group) in missing.groupBy { it.clazzType }) {
+                    val wanted = group.map { it.clazzId }.toMutableSet()
+                    var pageNumber = 1
+                    while (wanted.isNotEmpty() && pageNumber <= 3) {
+                        if (_uiState.value.writing) return@launch
+                        val page = repository.loadCatalog(type, pageNumber)
+                        rememberStats(page.courses)
+                        page.courses.forEach { wanted.remove(it.clazzId) }
+                        if (!page.hasMore) break
+                        pageNumber++
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
             }
         }
     }
@@ -446,6 +502,7 @@ class EnrollmentViewModel @Inject constructor(
             repository.refreshCache()
             val keyword = currentKeyword()
             val page = repository.loadCatalog(_uiState.value.classType, 1, keyword = keyword)
+            rememberStats(page.courses)
             servedKeyword = keyword
             _uiState.update {
                 it.copy(

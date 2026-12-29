@@ -151,8 +151,10 @@ class EnrollmentRepository @Inject constructor(
                     val key = selectedKey(course)
                     val existing = merged[key]
                     val candidateEditable = course.weightEditable(session.meta)
-                    if (existing == null || (!existing.weightEditable(session.meta) && candidateEditable)) {
-                        merged[key] = course
+                    merged[key] = when {
+                        existing == null -> course
+                        !existing.weightEditable(session.meta) && candidateEditable -> course.fillStatsFrom(existing)
+                        else -> existing.fillStatsFrom(course)
                     }
                 }
                 successes++
@@ -552,3 +554,11 @@ class EnrollmentRepository @Inject constructor(
         private const val MAX_PROTOCOL_PAGES = 50
     }
 }
+
+
+/** 三个已选来源字段不一样全：保留的那条缺投注人数/容量/时间时，从重复的那条补上。 */
+internal fun EnrollmentSelectedCourse.fillStatsFrom(other: EnrollmentSelectedCourse): EnrollmentSelectedCourse = copy(
+    bidCount = bidCount ?: other.bidCount,
+    capacity = capacity ?: other.capacity,
+    timeText = timeText.ifBlank { other.timeText },
+)

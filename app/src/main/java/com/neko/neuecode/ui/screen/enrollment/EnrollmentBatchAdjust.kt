@@ -273,13 +273,11 @@ private fun BatchCourseRow(
                         color = if (withdraw) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        listOfNotNull(
-                            "当前 $from 点",
-                            course.bidCount?.let { b -> course.capacity?.let { "投注 $b / $it" } ?: "投注 $b" },
-                        ).joinToString(" · "),
+                        "当前 $from 点",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    BidLine(bidCount = course.bidCount, capacity = course.capacity, small = true)
                 }
                 IconButton(onClick = {
                     val next = ((to ?: from) - 5).let { if (it in 1 until EnrollmentWeightBudget.MIN_COURSE_WEIGHT) 0 else it }
