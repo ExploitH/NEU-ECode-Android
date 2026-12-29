@@ -4,10 +4,13 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -74,6 +78,7 @@ class EnrollmentPortalActivity : ComponentActivity() {
                     statusText = statusText,
                     isCompleting = isCompleting,
                     onClose = ::finish,
+                    onReload = ::reloadPortal,
                     onWebViewReady = { view ->
                         webView = view
                         configureWebView(view)
@@ -107,6 +112,31 @@ class EnrollmentPortalActivity : ComponentActivity() {
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
                 handleNavigation(view, url?.let(Uri::parse))
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (!isCompleting) statusText = "正在加载选课官网…"
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true && !isCompleting) {
+                    statusText = "页面加载失败：" + (error?.description?.toString().orEmpty().ifBlank { "网络异常" })
+                }
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                super.onReceivedError(view, errorCode, description, failingUrl)
+                if (!isCompleting && description != null) statusText = "页面加载失败：$description"
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true && !isCompleting) {
+                    statusText = "页面加载异常：HTTP " + errorResponse?.statusCode
+                }
+            }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
@@ -158,6 +188,22 @@ class EnrollmentPortalActivity : ComponentActivity() {
         }
     }
 
+    /** 重新加载：卡在选课首页但没登录态时，带 renew 参数重开 CAS 登录页（不支持 renew 也只是回到同一流程）。 */
+    private fun reloadPortal() {
+        if (!::webView.isInitialized) return
+        isCompleting = false
+        lastUpgradedUrl = null
+        upgradeRepeats = 0
+        val current = webView.url.orEmpty()
+        val target = if (current.contains(EnrollmentPortalWeb.JWXK_HOST)) {
+            EnrollmentPortalWeb.START_URL + "&renew=true"
+        } else {
+            EnrollmentPortalWeb.START_URL
+        }
+        statusText = "正在重新加载选课官网…"
+        webView.loadUrl(target)
+    }
+
     private fun readCasMessage(view: WebView) {
         if (isCompleting) return
         view.evaluateJavascript(EnrollmentPortalWeb.READ_CAS_ERROR_JS) { raw ->
@@ -169,11 +215,18 @@ class EnrollmentPortalActivity : ComponentActivity() {
     private fun extractSession(view: WebView) {
         if (isCompleting || view.url?.let(Uri::parse)?.host != EnrollmentPortalWeb.JWXK_HOST) return
         view.evaluateJavascript(EnrollmentPortalWeb.EXTRACT_SESSION_JS) { raw ->
-            val snapshot = EnrollmentPortalSessionDecoder.decode(raw) ?: return@evaluateJavascript
-            if (snapshot.hasSession) {
-                complete(snapshot)
-            } else if (snapshot.tokenPresent) {
-                statusText = "已登录，但还没进入选课轮次；请在页面里打开当前轮次"
+            val snapshot = EnrollmentPortalSessionDecoder.decode(raw)
+            when {
+                snapshot == null -> {
+                    statusText = "已到选课页面，但没有检测到登录态；点右上角刷新重新加载"
+                }
+                snapshot.hasSession -> complete(snapshot)
+                snapshot.tokenPresent -> {
+                    statusText = "已登录，但还没进入选课轮次；请在页面里打开当前轮次"
+                }
+                else -> {
+                    statusText = "已到选课页面，但没有检测到登录态；点右上角刷新重新加载"
+                }
             }
         }
     }
@@ -207,6 +260,7 @@ private fun EnrollmentPortalScreen(
     statusText: String,
     isCompleting: Boolean,
     onClose: () -> Unit,
+    onReload: () -> Unit,
     onWebViewReady: (WebView) -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -217,6 +271,11 @@ private fun EnrollmentPortalScreen(
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(Icons.Default.Close, contentDescription = "关闭")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onReload) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "重新加载")
                     }
                 },
             )
@@ -244,10 +303,16 @@ private fun EnrollmentPortalScreen(
                     }
                 }
             }
-            AndroidView(
-                factory = { context -> WebView(context).also(onWebViewReady) },
-                modifier = Modifier.fillMaxSize(),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                AndroidView(
+                    factory = { context -> WebView(context).also(onWebViewReady) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
